@@ -115,13 +115,18 @@ let updateState: UpdateState = {
 };
 let lastCrash: { pack: Pack; report: CrashReport; time: string } | null = null;
 
+const PUBLIC_DEFAULTS: Partial<Record<Slot, string>> = {
+  SHD_RELEASES: "Shadownighter/ShdwnCraft",
+  SHD_ELY_ID: "shdwncraft",
+};
+
 function configured(key: Slot) {
-  return !!(config[key] || process.env[key]);
+  return !!(config[key] || process.env[key] || PUBLIC_DEFAULTS[key]);
 }
 
 function resolveSlot(key: Slot) {
   const saved = config[key];
-  if (!saved) return process.env[key];
+  if (!saved) return process.env[key] || PUBLIC_DEFAULTS[key];
   try {
     return safeStorage.decryptString(Buffer.from(saved, "base64"));
   } catch {

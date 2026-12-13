@@ -798,15 +798,18 @@ async function render() {
       <small>Независимое приложение для легальной копии Minecraft Java Edition. Не является официальным продуктом Mojang или Microsoft.</small>
     </div>
 
-    <div class="card stack">
-      <div class="split"><h2>Подключения</h2>${btn("providersDialog", "Настроить", "SlidersHorizontal")}</div>
-      <p>Modrinth · без ключа<br>
-      GitHub Releases · ${state.releases ? "канал задан" : "не настроен"}<br>
-      Microsoft · ${state.ms ? "ID указан" : "нужен ID приложения"}<br>
-      Ely.by · ${state.ely ? "параметры указаны" : "нужна регистрация клиента"}<br>
-      CurseForge · ${state.cf ? "ключ задан" : "доступен ручной импорт"}</p>
-      <small>Секреты шифруются локально через Windows DPAPI (safeStorage) в integrations.dat.</small>
-    </div>
+    <details class="card stack">
+      <summary style="cursor:pointer;font-weight:600">Расширенные параметры подключений (для владельца)</summary>
+      <div class="stack" style="margin-top:12px">
+        <div class="split"><small>По умолчанию уже работают: Modrinth, Ely.by (PKCE) и канал обновлений Shadownighter/ShdwnCraft.</small>${btn("providersDialog", "Изменить ключи", "SlidersHorizontal")}</div>
+        <p>Modrinth · без ключа<br>
+        GitHub Releases · ${state.releases ? "подключён" : "не настроен"}<br>
+        Ely.by · ${state.ely ? "подключён" : "нужна регистрация клиента"}<br>
+        Microsoft · ${state.ms ? "ID указан" : "нужен свой Client ID"}<br>
+        CurseForge · ${state.cf ? "ключ задан" : "нужен личный ключ API"}</p>
+        <small>Личные секреты шифруются локально через Windows DPAPI (safeStorage) в integrations.dat и не попадают в исходный код.</small>
+      </div>
+    </details>
 
     <div class="card stack">
       <div class="split">
