@@ -201,6 +201,66 @@ def download(url, path, hashes, label=""):
         temp.unlink(missing_ok=True)
 
 
+MR_CAT_MAP = {
+    "modpack": {
+        "horror": ([], "horror"),
+        "combat": (["combat"], ""),
+        "technology": (["technology"], ""),
+        "magic": (["magic"], ""),
+        "survival": (["challenging", "adventure"], "survival"),
+        "adventure": (["adventure"], ""),
+        "rpg": ([], "rpg"),
+        "optimization": (["optimization"], ""),
+        "worldgen": (["adventure"], "exploration"),
+    },
+    "mod": {
+        "horror": ([], "horror"),
+        "combat": ([], "pvp"),
+        "technology": (["technology"], ""),
+        "magic": (["magic"], ""),
+        "survival": ([], "survival"),
+        "adventure": (["adventure"], ""),
+        "rpg": ([], "rpg"),
+        "optimization": (["optimization"], ""),
+        "worldgen": (["worldgen"], ""),
+    },
+    "resourcepack": {
+        "horror": ([], "horror"),
+        "combat": (["combat"], ""),
+        "technology": (["modded"], ""),
+        "magic": ([], "magic"),
+        "survival": (["vanilla-like"], ""),
+        "adventure": (["themed"], ""),
+        "rpg": ([], "rpg"),
+        "optimization": (["simplistic"], ""),
+        "worldgen": (["environment"], ""),
+    },
+    "shader": {
+        "horror": ([], "horror"),
+        "combat": (["potato", "low"], ""),
+        "technology": (["pbr", "path-tracing"], ""),
+        "magic": (["fantasy"], ""),
+        "survival": (["vanilla-like"], ""),
+        "adventure": (["atmosphere"], ""),
+        "rpg": (["fantasy"], ""),
+        "optimization": (["potato", "low"], ""),
+        "worldgen": (["realistic"], ""),
+    },
+}
+
+CF_CAT_KEYWORDS = {
+    "horror": "horror",
+    "combat": "pvp",
+    "technology": "tech",
+    "magic": "magic",
+    "survival": "survival",
+    "adventure": "adventure",
+    "rpg": "rpg",
+    "optimization": "optimization",
+    "worldgen": "exploration",
+}
+
+
 def search(d):
     p = d.get("pack")
     kind = d["type"]
@@ -210,10 +270,11 @@ def search(d):
     page = max(0, min(100, int(d.get("page", 0))))
     if d["source"] == "cf":
         cf_sort = {"relevance": 1, "downloads": 6, "updated": 3, "newest": 11}.get(sort, 6)
+        cf_q = " ".join(part for part in [q, CF_CAT_KEYWORDS.get(cat, cat if cat else "")] if part)[:100]
         params = dict(
             gameId=432,
             classId=CLASSES[kind],
-            searchFilter=q,
+            searchFilter=cf_q,
             pageSize=18,
             index=18 * page,
             sortField=cf_sort,
@@ -251,8 +312,17 @@ def search(d):
             for x in rows
         ]
     facets = [["project_type:" + kind]]
+    q_eff = q
     if cat:
-        facets.append(["categories:" + slug(cat)])
+        kind_map = MR_CAT_MAP.get(kind, {})
+        if cat in kind_map:
+            tags, kw = kind_map[cat]
+            if tags:
+                facets.append(["categories:" + slug(t) for t in tags])
+            if kw:
+                q_eff = (f"{q} {kw}" if q else kw)[:120]
+        else:
+            facets.append(["categories:" + slug(cat)])
     if p and kind != "modpack":
         facets.append(["versions:" + p["mc"]])
     if p and kind == "mod" and p["loader"] != "vanilla":
@@ -261,7 +331,7 @@ def search(d):
     rows = api(
         "search",
         dict(
-            query=q,
+            query=q_eff,
             facets=json.dumps(facets),
             index=mr_index,
             limit=18,

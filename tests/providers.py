@@ -215,6 +215,46 @@ class Integrations(unittest.TestCase):
             self.assertFalse((mods / "mod-2.0.jar").exists())
             self.assertFalse(catalog.has_mod_rollback(root, "p1"))
 
+    def test_category_mapping(self):
+        with patch.object(catalog, "api", return_value={"hits": []}) as api:
+            catalog.search(
+                dict(source="mr", type="modpack", query="", category="horror", sort="downloads", page=0)
+            )
+            params = api.call_args.args[1]
+            self.assertEqual(params["query"], "horror")
+            self.assertEqual(json.loads(params["facets"]), [["project_type:modpack"]])
+
+            catalog.search(
+                dict(source="mr", type="modpack", query="", category="rpg", sort="downloads", page=0)
+            )
+            params = api.call_args.args[1]
+            self.assertEqual(params["query"], "rpg")
+            self.assertEqual(json.loads(params["facets"]), [["project_type:modpack"]])
+
+            catalog.search(
+                dict(source="mr", type="modpack", query="", category="worldgen", sort="downloads", page=0)
+            )
+            params = api.call_args.args[1]
+            self.assertEqual(params["query"], "exploration")
+            self.assertEqual(
+                json.loads(params["facets"]),
+                [["project_type:modpack"], ["categories:adventure"]],
+            )
+
+            catalog.search(
+                dict(source="mr", type="mod", query="mini", category="combat", sort="downloads", page=0)
+            )
+            params = api.call_args.args[1]
+            self.assertEqual(params["query"], "mini pvp")
+            self.assertEqual(json.loads(params["facets"]), [["project_type:mod"]])
+
+        with patch.object(catalog, "api", return_value=[]) as api:
+            catalog.search(
+                dict(source="cf", type="modpack", query="", category="horror", sort="downloads", page=0)
+            )
+            self.assertEqual(api.call_args.args[1]["searchFilter"], "horror")
+            self.assertTrue(api.call_args.args[2])
+
 
 if __name__ == "__main__":
     unittest.main()
