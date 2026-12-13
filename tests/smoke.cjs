@@ -40,6 +40,7 @@ const { _electron } = require("playwright"),
 
     // Настройки: подключения, темы, low-spec, хранилище
     await click("nav:Settings");
+    await w.getByText("Расширенные параметры подключений (для владельца)").click();
     await click("providersDialog");
     await w.locator("#SHD_CF_KEY").waitFor();
     assert.equal(
