@@ -1,0 +1,455 @@
+import { SkinViewer, WalkingAnimation } from "skinview3d";
+import { Button, Card, Dropdown, esc } from "../components";
+
+let skinBaseData: ImageData | undefined;
+let skinOverlayData: ImageData | undefined;
+let history: { base: ImageData; over: ImageData }[] = [];
+let redoStack: { base: ImageData; over: ImageData }[] = [];
+let toolMode: "brush" | "erase" | "fill" | "dropper" = "brush";
+let activeLayer: "base" | "overlay" = "base";
+let viewer: SkinViewer | undefined;
+
+export function disposeSkinViewer(): void {
+  viewer?.dispose();
+  viewer = undefined;
+}
+
+export function renderSkins(): string {
+  return `<div class="skin-grid">
+    ${Card(`
+      <div class="stack">
+        <h3>Инструменты</h3>
+        <div class="tool-grid-2x3">
+          ${Button({ cmd: "brush", label: "Кисть", ico: "Pencil", active: true })}
+          ${Button({ cmd: "erase", label: "Ластик", ico: "Eraser" })}
+          ${Button({ cmd: "fill", label: "Заливка", ico: "PaintBucket" })}
+          ${Button({ cmd: "dropper", label: "Пипетка", ico: "Pipette" })}
+          ${Button({ cmd: "undo", label: "Назад", ico: "Undo2" })}
+          ${Button({ cmd: "redo", label: "Вперёд", ico: "Redo2" })}
+        </div>
+        <div class="row">
+          <div style="width:92px">${Dropdown("brush-size", { "1": "1 px", "2": "2 px", "3": "3 px" }, "1", "", "Размер кисти")}</div>
+          <label class="row" style="gap:7px;cursor:pointer"><input id="sym-x" type="checkbox" class="ui-switch"> <small>Симметрия</small></label>
+        </div>
+        <div class="split">
+          <small>Цвет</small>
+          <input id="ink" aria-label="Цвет" type="color" value="#9d7bff" style="width:52px;height:30px;border:0;background:transparent;cursor:pointer">
+        </div>
+        <div class="swatches">
+          ${[
+            "#9d7bff",
+            "#44e2ed",
+            "#2a224d",
+            "#f3f5ff",
+            "#151824",
+            "#000000",
+            "#f3c6a5",
+            "#d9a07e",
+            "#8d5524",
+            "#4a2c18",
+            "#e05263",
+            "#52d681",
+          ]
+            .map(
+              (c) =>
+                `<button type="button" data-cmd="swatch:${c}" class="swatch" style="background:${c}" title="${c}"></button>`,
+            )
+            .join("")}
+        </div>
+        <div class="stack" style="gap:6px">
+          <small>Шаблоны</small>
+          <div class="row" style="gap:6px">
+            ${Button({ cmd: "skinPreset:shadow", label: "Обсидиан", variant: "ghost" })}
+            ${Button({ cmd: "skinPreset:ranger", label: "Рейнджер", variant: "ghost" })}
+            ${Button({ cmd: "skinPreset:classic", label: "Классик", variant: "ghost" })}
+          </div>
+        </div>
+      </div>
+    `)}
+
+    ${Card(`
+      <div class="stack">
+        <div class="split">
+          <div class="ui-tabs">
+            <button type="button" data-layer="base" class="ui-tab is-active">Основной слой</button>
+            <button type="button" data-layer="overlay" class="ui-tab">Внешний слой</button>
+          </div>
+          <div class="row">
+            <span class="tag" id="coords">64 × 64</span>
+            <label class="row" style="gap:6px;cursor:pointer"><input id="grid-toggle" type="checkbox" class="ui-switch"> <small>Сетка</small></label>
+          </div>
+        </div>
+        <div class="canvas-box">
+          <canvas id="paint" width="64" height="64"></canvas>
+        </div>
+        <small>ЛКМ — рисовать, ПКМ — пипетка. Внешний слой добавляет объём (шлем, куртка, накладки).</small>
+      </div>
+    `)}
+
+    ${Card(`
+      <div class="stack">
+        <h3>3D-предпросмотр</h3>
+        <div style="display:grid;place-items:center">
+          <canvas id="model"></canvas>
+        </div>
+        <div class="row" style="gap:6px">
+          ${Button({ cmd: "cam:front", label: "Спереди" })}
+          ${Button({ cmd: "cam:side", label: "Сбоку" })}
+          ${Button({ cmd: "cam:back", label: "Сзади" })}
+          ${Button({ cmd: "cam:reset", label: "Сброс", variant: "ghost" })}
+        </div>
+        <div class="split">
+          <label class="row" style="gap:7px;cursor:pointer"><input id="walk-toggle" type="checkbox" class="ui-switch"> <small>Ходьба</small></label>
+          <label class="row" style="gap:7px;cursor:pointer"><input id="slim-toggle" type="checkbox" class="ui-switch"> <small>Тонкие руки</small></label>
+        </div>
+        <small id="hint">Потяните мышью для вращения модели.</small>
+        <div class="row">
+          ${Button({ cmd: "importSkinBtn", label: "Импорт PNG", ico: "FolderOpen" })}
+          <input id="png" type="file" accept="image/png" hidden>
+          ${Button({ cmd: "skin", label: "Сохранить PNG", ico: "Save", variant: "primary" })}
+        </div>
+      </div>
+    `)}
+  </div>`;
+}
+
+function drawPreset(
+  baseCtx: CanvasRenderingContext2D,
+  overCtx: CanvasRenderingContext2D,
+  preset: "shadow" | "ranger" | "classic",
+) {
+  baseCtx.clearRect(0, 0, 64, 64);
+  overCtx.clearRect(0, 0, 64, 64);
+  const palettes = {
+    shadow: { hair: "#24193f", body: "#1d2033", accent: "#9d7bff", eye: "#44e2ed", skin: "#d9b2a1" },
+    ranger: { hair: "#3d281e", body: "#18363e", accent: "#44e2ed", eye: "#5be0a8", skin: "#e5bfa6" },
+    classic: { hair: "#4a2c18", body: "#2b528c", accent: "#47a3c9", eye: "#3b2c68", skin: "#dfba9f" },
+  }[preset];
+
+  for (const [x, y, w, h, color] of [
+    [0, 0, 32, 16, palettes.hair],
+    [0, 16, 56, 16, palettes.body],
+    [16, 48, 32, 16, palettes.body],
+    [8, 9, 8, 7, palettes.skin],
+    [9, 11, 2, 1, palettes.eye],
+    [13, 11, 2, 1, palettes.eye],
+    [20, 21, 8, 2, palettes.accent],
+    [22, 23, 2, 4, palettes.accent],
+  ] as const) {
+    baseCtx.fillStyle = color;
+    baseCtx.fillRect(x, y, w, h);
+  }
+  if (preset === "shadow") {
+    overCtx.fillStyle = "#9d7bff88";
+    overCtx.fillRect(40, 8, 8, 2);
+  }
+}
+
+export function mountSkinStudio(onError: (msg: string) => void): void {
+  const c = document.querySelector<HTMLCanvasElement>("#paint")!;
+  const ctx = c.getContext("2d", { willReadFrequently: true })!;
+  const baseCanvas = document.createElement("canvas");
+  baseCanvas.width = 64;
+  baseCanvas.height = 64;
+  const baseCtx = baseCanvas.getContext("2d", { willReadFrequently: true })!;
+  const overCanvas = document.createElement("canvas");
+  overCanvas.width = 64;
+  overCanvas.height = 64;
+  const overCtx = overCanvas.getContext("2d", { willReadFrequently: true })!;
+  const mergeCanvas = document.createElement("canvas");
+  mergeCanvas.width = 64;
+  mergeCanvas.height = 64;
+  const mergeCtx = mergeCanvas.getContext("2d", { willReadFrequently: true })!;
+
+  toolMode = "brush";
+  activeLayer = "base";
+
+  if (skinBaseData && skinOverlayData) {
+    baseCtx.putImageData(skinBaseData, 0, 0);
+    overCtx.putImageData(skinOverlayData, 0, 0);
+  } else {
+    drawPreset(baseCtx, overCtx, "shadow");
+  }
+
+  function composeView() {
+    mergeCtx.clearRect(0, 0, 64, 64);
+    mergeCtx.drawImage(baseCanvas, 0, 0);
+    mergeCtx.drawImage(overCanvas, 0, 0);
+
+    ctx.clearRect(0, 0, 64, 64);
+    if (activeLayer === "base") {
+      ctx.drawImage(baseCanvas, 0, 0);
+      ctx.save();
+      ctx.globalAlpha = 0.35;
+      ctx.drawImage(overCanvas, 0, 0);
+      ctx.restore();
+    } else {
+      ctx.save();
+      ctx.globalAlpha = 0.35;
+      ctx.drawImage(baseCanvas, 0, 0);
+      ctx.restore();
+      ctx.drawImage(overCanvas, 0, 0);
+    }
+  }
+
+  composeView();
+
+  try {
+    viewer = new SkinViewer({
+      canvas: document.querySelector<HTMLCanvasElement>("#model")!,
+      width: 260,
+      height: 280,
+      skin: mergeCanvas,
+    });
+    viewer.controls.enableZoom = true;
+    viewer.playerObject.rotation.y = -0.35;
+  } catch {
+    const hint = document.querySelector("#hint");
+    if (hint) hint.textContent = "Для 3D-превью требуется WebGL. Экспорт доступен.";
+  }
+
+  const curCtx = () => (activeLayer === "base" ? baseCtx : overCtx);
+
+  function sync() {
+    skinBaseData = baseCtx.getImageData(0, 0, 64, 64);
+    skinOverlayData = overCtx.getImageData(0, 0, 64, 64);
+    composeView();
+    const slim = document.querySelector<HTMLInputElement>("#slim-toggle")?.checked;
+    viewer?.loadSkin(mergeCanvas, { model: slim ? "slim" : "default" });
+  }
+
+  function push() {
+    history.push({
+      base: baseCtx.getImageData(0, 0, 64, 64),
+      over: overCtx.getImageData(0, 0, 64, 64),
+    });
+    if (history.length > 32) history.shift();
+    redoStack = [];
+  }
+
+  function hexToRgba(hex: string): [number, number, number, number] {
+    const clean = hex.replace("#", "");
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+      255,
+    ];
+  }
+
+  function floodFill(sx: number, sy: number, fillHex: string) {
+    const targetCtx = curCtx();
+    const img = targetCtx.getImageData(0, 0, 64, 64);
+    const d = img.data;
+    const idx0 = (sy * 64 + sx) * 4;
+    const target = [d[idx0], d[idx0 + 1], d[idx0 + 2], d[idx0 + 3]];
+    const next = hexToRgba(fillHex);
+    if (target.every((v, i) => v === next[i])) return;
+    const stack = [[sx, sy]];
+    const seen = new Uint8Array(64 * 64);
+    while (stack.length) {
+      const [x, y] = stack.pop()!;
+      if (x < 0 || x >= 64 || y < 0 || y >= 64) continue;
+      const pos = y * 64 + x;
+      if (seen[pos]) continue;
+      const p = pos * 4;
+      if (
+        d[p] !== target[0] ||
+        d[p + 1] !== target[1] ||
+        d[p + 2] !== target[2] ||
+        d[p + 3] !== target[3]
+      )
+        continue;
+      seen[pos] = 1;
+      d[p] = next[0];
+      d[p + 1] = next[1];
+      d[p + 2] = next[2];
+      d[p + 3] = next[3];
+      stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
+    }
+    targetCtx.putImageData(img, 0, 0);
+  }
+
+  function applyPixel(x: number, y: number) {
+    const sz = Number(
+      document.querySelector<HTMLSelectElement>("#brush-size")?.value || 1,
+    );
+    const sym = document.querySelector<HTMLInputElement>("#sym-x")?.checked;
+    const ink = document.querySelector<HTMLInputElement>("#ink")?.value || "#9d7bff";
+    const targetCtx = curCtx();
+    const drawAt = (px: number, py: number) => {
+      if (px < 0 || py < 0 || px >= 64 || py >= 64) return;
+      if (toolMode === "erase") targetCtx.clearRect(px, py, sz, sz);
+      else {
+        targetCtx.fillStyle = ink;
+        targetCtx.fillRect(px, py, sz, sz);
+      }
+    };
+    drawAt(x, y);
+    if (sym) drawAt(63 - x - (sz - 1), y);
+  }
+
+  function paint(e: PointerEvent, click = false) {
+    const b = c.getBoundingClientRect();
+    const x = Math.max(0, Math.min(63, Math.floor(((e.clientX - b.left) * 64) / b.width)));
+    const y = Math.max(0, Math.min(63, Math.floor(((e.clientY - b.top) * 64) / b.height)));
+    const coords = document.querySelector("#coords");
+    if (coords) coords.textContent = `${x}, ${y}`;
+    if (e.buttons === 2 || (toolMode === "dropper" && e.buttons === 1)) {
+      const px = curCtx().getImageData(x, y, 1, 1).data;
+      const ink = document.querySelector<HTMLInputElement>("#ink");
+      if (ink) {
+        ink.value =
+          "#" + [...px.slice(0, 3)].map((i) => i.toString(16).padStart(2, "0")).join("");
+      }
+      return;
+    }
+    if (e.buttons !== 1) return;
+    if (toolMode === "fill") {
+      if (click) {
+        const ink = document.querySelector<HTMLInputElement>("#ink")?.value || "#9d7bff";
+        floodFill(x, y, ink);
+        sync();
+      }
+      return;
+    }
+    applyPixel(x, y);
+    sync();
+  }
+
+  c.oncontextmenu = (e) => e.preventDefault();
+  c.onpointerdown = (e) => {
+    if (e.buttons === 1 && toolMode !== "dropper") push();
+    c.setPointerCapture(e.pointerId);
+    paint(e, true);
+  };
+  c.onpointermove = (e) => paint(e, false);
+
+  document.querySelectorAll<HTMLButtonElement>("[data-layer]").forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      activeLayer = btn.dataset.layer as "base" | "overlay";
+      document
+        .querySelectorAll("[data-layer]")
+        .forEach((b) => b.classList.toggle("is-active", b === btn));
+      composeView();
+    };
+  });
+
+  document.querySelector<HTMLElement>("[data-cmd=importSkinBtn]")!.onclick = () =>
+    document.querySelector<HTMLInputElement>("#png")!.click();
+
+  document.querySelector<HTMLInputElement>("#png")!.onchange = async (e) => {
+    const file = (e.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    try {
+      if (file.size > 1e6 || file.type !== "image/png") throw Error();
+      const img = await createImageBitmap(file);
+      if (img.width !== 64 || img.height !== 64) throw Error();
+      push();
+      baseCtx.clearRect(0, 0, 64, 64);
+      overCtx.clearRect(0, 0, 64, 64);
+      baseCtx.drawImage(img, 0, 0);
+      img.close();
+      sync();
+    } catch {
+      onError("Выберите PNG размером 64 × 64 пикселя.");
+    }
+  };
+
+  for (const id of ["brush", "erase", "fill", "dropper"]) {
+    document.querySelector<HTMLElement>(`[data-cmd=${id}]`)!.onclick = (e) => {
+      e.stopPropagation();
+      toolMode = id as typeof toolMode;
+      for (const k of ["brush", "erase", "fill", "dropper"]) {
+        document
+          .querySelector(`[data-cmd=${k}]`)
+          ?.classList.toggle("is-active", k === toolMode);
+      }
+    };
+  }
+
+  document.querySelector<HTMLElement>("[data-cmd=undo]")!.onclick = (e) => {
+    e.stopPropagation();
+    const prev = history.pop();
+    if (prev) {
+      redoStack.push({
+        base: baseCtx.getImageData(0, 0, 64, 64),
+        over: overCtx.getImageData(0, 0, 64, 64),
+      });
+      baseCtx.putImageData(prev.base, 0, 0);
+      overCtx.putImageData(prev.over, 0, 0);
+      sync();
+    }
+  };
+
+  document.querySelector<HTMLElement>("[data-cmd=redo]")!.onclick = (e) => {
+    e.stopPropagation();
+    const next = redoStack.pop();
+    if (next) {
+      history.push({
+        base: baseCtx.getImageData(0, 0, 64, 64),
+        over: overCtx.getImageData(0, 0, 64, 64),
+      });
+      baseCtx.putImageData(next.base, 0, 0);
+      overCtx.putImageData(next.over, 0, 0);
+      sync();
+    }
+  };
+
+  document.querySelectorAll<HTMLElement>("[data-cmd^='swatch:']").forEach((sw) => {
+    sw.onclick = (e) => {
+      e.stopPropagation();
+      const ink = document.querySelector<HTMLInputElement>("#ink");
+      if (ink) ink.value = sw.dataset.cmd!.split(":")[1];
+      if (toolMode === "erase" || toolMode === "dropper") {
+        document.querySelector<HTMLElement>("[data-cmd=brush]")?.click();
+      }
+    };
+  });
+
+  document
+    .querySelectorAll<HTMLElement>("[data-cmd^='skinPreset:']")
+    .forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        push();
+        const kind = btn.dataset.cmd!.split(":")[1] as
+          | "shadow"
+          | "ranger"
+          | "classic";
+        drawPreset(baseCtx, overCtx, kind);
+        sync();
+      };
+    });
+
+  document.querySelector<HTMLInputElement>("#grid-toggle")!.onchange = (e) => {
+    c.classList.toggle("show-grid", (e.target as HTMLInputElement).checked);
+  };
+
+  document.querySelector<HTMLInputElement>("#walk-toggle")!.onchange = (e) => {
+    if (!viewer) return;
+    viewer.animation = (e.target as HTMLInputElement).checked
+      ? new WalkingAnimation()
+      : null;
+  };
+
+  document.querySelector<HTMLInputElement>("#slim-toggle")!.onchange = () =>
+    sync();
+
+  for (const cam of ["front", "side", "back", "reset"]) {
+    document.querySelector<HTMLElement>(`[data-cmd="cam:${cam}"]`)!.onclick = (
+      e,
+    ) => {
+      e.stopPropagation();
+      if (!viewer) return;
+      if (cam === "front") viewer.playerObject.rotation.y = 0;
+      if (cam === "side") viewer.playerObject.rotation.y = Math.PI / 2;
+      if (cam === "back") viewer.playerObject.rotation.y = Math.PI;
+      if (cam === "reset") viewer.playerObject.rotation.y = -0.35;
+    };
+  }
+
+  // Сохраняем ссылку для экспорта слияния обоих слоёв
+  (c as any)._exportMerged = () => mergeCanvas.toDataURL();
+}

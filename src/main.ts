@@ -14,6 +14,9 @@ import {
   session,
   protocol,
   net,
+  Tray,
+  nativeImage,
+  screen,
 } from "electron";
 import { autoUpdater } from "electron-updater";
 import { randomUUID } from "node:crypto";
@@ -57,9 +60,12 @@ const root = app.getPath("userData"),
   entry = join(__dirname, "../dist/index.html");
 
 let win: BrowserWindow,
+  tray: Tray | null = null,
+  trayWin: BrowserWindow | null = null,
   busy = false,
   playing = false,
   cancelled = false,
+  isQuitting = false,
   activeChild: ChildProcess | null = null;
 
 const mb = Math.floor(totalmem() / 1048576);
@@ -111,9 +117,10 @@ let downloadQueue: QueueItem[] = [];
 let queueRunning = false;
 let updateState: UpdateState = {
   status: "not-configured",
-  message: "Канал обновлений не настроен",
+  message: "Проверка обновлений готова",
 };
 let lastCrash: { pack: Pack; report: CrashReport; time: string } | null = null;
+let featuredCache: { at: number; items: any[] } | null = null;
 
 const PUBLIC_DEFAULTS: Partial<Record<Slot, string>> = {
   SHD_RELEASES: "Shadownighter/ShdwnCraft",
@@ -215,7 +222,7 @@ function dirSize(dir: string): number {
         try {
           total += fs.statSync(full).size;
         } catch {
-          // игнорируем недоступные файлы
+          // ignore unreadable file
         }
       }
     }
@@ -308,7 +315,7 @@ function backup(p: Pack, reason = "Вручную") {
 function listBackups(p: Pack) {
   const dir = join(root, "backups", p.id);
   if (!fs.existsSync(dir)) return [];
-  const entries = fs
+  return fs
     .readdirSync(dir, { withFileTypes: true })
     .filter(
       (x) => x.isDirectory() && /^\d{4}-\d{2}-\d{2}T[0-9.-]+Z$/.test(x.name),
@@ -330,7 +337,7 @@ function listBackups(p: Pack) {
                 : dirSize(full),
           };
         } catch {
-          // fallback ниже
+          // fallback below
         }
       }
       const worlds = fs
@@ -349,7 +356,29 @@ function listBackups(p: Pack) {
       };
     })
     .sort((a, b) => b.id.localeCompare(a.id));
-  return entries;
+}
+
+function listWorlds(p: Pack) {
+  const saves = join(folder(p), "saves");
+  if (!fs.existsSync(saves)) return [];
+  return fs
+    .readdirSync(saves, { withFileTypes: true })
+    .filter(
+      (x) =>
+        x.isDirectory() &&
+        !x.isSymbolicLink() &&
+        fs.existsSync(join(saves, x.name, "level.dat")),
+    )
+    .map((x) => {
+      const full = join(saves, x.name);
+      const st = fs.statSync(join(full, "level.dat"));
+      return {
+        name: x.name,
+        sizeBytes: dirSize(full),
+        updatedAt: st.mtime.toISOString(),
+      };
+    })
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 function killActiveChild() {
@@ -364,7 +393,7 @@ function killActiveChild() {
       child.kill("SIGTERM");
     }
   } catch {
-    // игнорируем ошибки завершения процесса
+    // ignore process kill error
   }
 }
 
@@ -442,14 +471,24 @@ function worker(
         if (r.rotate && uid) seal(uid, r.rotate);
         if (r.playing) {
           playing = true;
+          const packId = (params.pack as Pack | undefined)?.id;
+          if (!win.isDestroyed()) {
+            win.webContents.send("playing-state", { playing: true, packId });
+          }
           progress({
-            text: "Игра запущена · для изменения сборок закройте Minecraft",
+            text: "Игра запущена",
             stage: "playing",
           });
+          if (cmd === "play" && process.env.SHD_TEST_NO_TRAY !== "1") {
+            const action = db.launchAction || "tray";
+            if (action === "tray" && !win.isDestroyed()) win.hide();
+            if (action === "quit") {
+              isQuitting = true;
+              setTimeout(() => app.quit(), 400);
+            }
+          }
         }
-        if (r.crash) {
-          crashRaw = r.crash;
-        }
+        if (r.crash) crashRaw = r.crash;
         if ("result" in r) output = r.result;
         if (r.error) problem = r.error;
       } catch {
@@ -457,8 +496,21 @@ function worker(
       }
     });
     child.on("close", () => {
+      const wasPlaying = playing;
       playing = false;
       if (activeChild === child) activeChild = null;
+      if (wasPlaying && !win.isDestroyed()) {
+        win.webContents.send("playing-state", { playing: false });
+        if (
+          db.launchAction !== "keep" &&
+          db.launchAction !== "quit" &&
+          !isQuitting &&
+          process.env.SHD_TEST_NO_TRAY !== "1"
+        ) {
+          if (!win.isVisible()) win.show();
+          win.focus();
+        }
+      }
       if (cancelled) {
         reject(Error("Операция отменена пользователем"));
         return;
@@ -554,7 +606,7 @@ async function checkUpdatesStatus(): Promise<UpdateState> {
   if (!channel) {
     updateState = {
       status: "not-configured",
-      message: "Канал GitHub Releases не настроен. Укажите его в Подключениях.",
+      message: "Канал GitHub Releases не настроен.",
     };
     return updateState;
   }
@@ -661,19 +713,12 @@ async function installUpdateCmd() {
       "Контрольная сумма SHA-512 проверена. ShdwnCraft закроется и запустит установщик.",
     )
   ) {
+    isQuitting = true;
     busy = false;
     autoUpdater.quitAndInstall();
     return "Установка обновления…";
   }
   return "Установка отложена";
-}
-
-async function updateLegacy() {
-  const st = await checkUpdatesStatus();
-  if (st.status !== "available") return st.message;
-  const dl = await downloadUpdateCmd();
-  if (dl.status === "downloaded") return installUpdateCmd();
-  return dl.message;
 }
 
 async function processQueue() {
@@ -728,6 +773,68 @@ async function processQueue() {
   }
 }
 
+function showTrayMenu() {
+  if (!trayWin || trayWin.isDestroyed()) return;
+  const recentPack =
+    db.packs.find((x) => x.id === db.current) ||
+    [...db.packs].sort((a, b) =>
+      (b.lastPlayed || "").localeCompare(a.lastPlayed || ""),
+    )[0];
+  const hasUser = db.users.some((u) => u.id === db.active);
+  trayWin.webContents.send("tray-sync", {
+    packName: recentPack ? recentPack.name : "",
+    canPlay: !!(recentPack && hasUser && !busy && !playing),
+  });
+  const pt = screen.getCursorScreenPoint();
+  const wa = screen.getDisplayNearestPoint(pt).workArea;
+  const w = 248,
+    h = 152;
+  const x = Math.min(Math.max(wa.x + 8, pt.x - w + 16), wa.x + wa.width - w - 8);
+  const y = Math.min(Math.max(wa.y + 8, pt.y - h - 8), wa.y + wa.height - h - 8);
+  trayWin.setBounds({ x, y, width: w, height: h });
+  trayWin.show();
+  trayWin.focus();
+}
+
+function createTray() {
+  if (process.env.SHD_TEST_NO_TRAY === "1") return;
+  const iconPath = join(__dirname, "../dist/tray.png");
+  if (!fs.existsSync(iconPath)) return;
+  tray = new Tray(nativeImage.createFromPath(iconPath));
+  tray.setToolTip("ShdwnCraft");
+  tray.on("click", () => {
+    if (!win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+  });
+  tray.on("right-click", () => showTrayMenu());
+
+  trayWin = new BrowserWindow({
+    width: 248,
+    height: 152,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    show: false,
+    backgroundColor: "#00000000",
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      preload: join(__dirname, "preload.cjs"),
+    },
+  });
+  trayWin.setMenu(null);
+  trayWin.on("blur", () => {
+    if (trayWin && !trayWin.isDestroyed()) trayWin.hide();
+  });
+  void trayWin.loadFile(entry, { hash: "tray" });
+}
+
 async function execute(cmd: string, a: any): Promise<any> {
   if (cmd === "openUrl") {
     const u = new URL(String(a || ""));
@@ -745,12 +852,20 @@ async function execute(cmd: string, a: any): Promise<any> {
     return;
   }
   if (cmd === "state") return snapshot();
+  if (cmd === "featuredModpacks") {
+    if (featuredCache && Date.now() - featuredCache.at < 600_000) {
+      return featuredCache.items;
+    }
+    const items = await worker("featuredModpacks", {});
+    featuredCache = { at: Date.now(), items };
+    return items;
+  }
   if (cmd === "updateStatus") {
     const channel = setupUpdaterFeed();
     if (!channel && updateState.status === "not-configured") {
       return {
         status: "not-configured",
-        message: "Канал GitHub Releases не настроен. Укажите его в Подключениях.",
+        message: "Канал GitHub Releases не настроен.",
       };
     }
     return updateState;
@@ -758,7 +873,6 @@ async function execute(cmd: string, a: any): Promise<any> {
   if (cmd === "updateCheck") return checkUpdatesStatus();
   if (cmd === "updateDownload") return downloadUpdateCmd();
   if (cmd === "updateInstall") return installUpdateCmd();
-  if (cmd === "update") return updateLegacy();
 
   if (cmd === "providers") {
     ensure(
@@ -809,8 +923,8 @@ async function execute(cmd: string, a: any): Promise<any> {
     }
     if (
       !(await confirm(
-        "Добавить в очередь загрузки?",
-        `${a.name || a.key}. Моды могут выполнять код на компьютере; устанавливайте только из доверенных источников.`,
+        "Установить «" + String(a.name || a.key).slice(0, 60) + "»?",
+        "Моды могут выполнять код на компьютере; устанавливайте только из доверенных источников.",
       ))
     )
       return;
@@ -879,7 +993,7 @@ async function execute(cmd: string, a: any): Promise<any> {
         "Добавить файлы в «" + p.name + "»?",
         "Файлов: " +
           seen.size +
-          ". Выбирайте только совместимые файлы из доверенных источников. Моды могут выполнять код.",
+          ". Выбирайте только совместимые файлы из доверенных источников.",
       ))
     )
       return;
@@ -938,11 +1052,11 @@ async function execute(cmd: string, a: any): Promise<any> {
   }
 
   if (cmd === "deletePack") {
-    const p = pack();
+    const p = pack(a);
     if (
       !(await confirm(
         "Удалить сборку «" + p.name + "»?",
-        "Папка сборки вместе с мирами и модами будет перемещена в корзину. Резервные копии миров останутся в папке backups.",
+        "Папка сборки вместе с мирами и модами будет перемещена в корзину. Резервные копии останутся.",
       ))
     )
       return;
@@ -962,7 +1076,7 @@ async function execute(cmd: string, a: any): Promise<any> {
     const p = pack(a);
     p.favorite = !p.favorite;
     save();
-    return p.favorite ? "Сборка добавлена в избранное" : "Убрано из избранного";
+    return p.favorite ? "Добавлено в избранное" : "Убрано из избранного";
   }
 
   if (cmd === "toggleFavoriteProject") {
@@ -981,13 +1095,17 @@ async function execute(cmd: string, a: any): Promise<any> {
   if (cmd === "versions") return versions();
   if (cmd === "loaderVersions") return worker("loaderVersions", a || {});
 
-  if (cmd === "theme") {
-    ensure(/^#[\da-f]{6}$/i.test(a.color));
-    ensure(themes.includes(a.theme as ThemeId));
-    db.theme = a.theme;
-    db.color = a.color;
-    db.motion = !!a.motion;
-    db.lowSpec = !!a.lowSpec;
+  if (cmd === "theme" || cmd === "saveSettings") {
+    if (a.color !== undefined) {
+      ensure(/^#[\da-f]{6}$/i.test(a.color));
+      db.color = a.color;
+    }
+    if (a.theme !== undefined) {
+      ensure(themes.includes(a.theme as ThemeId));
+      db.theme = a.theme;
+    }
+    if (a.motion !== undefined) db.motion = !!a.motion;
+    if (a.lowSpec !== undefined) db.lowSpec = !!a.lowSpec;
     if (typeof a.bgOpacity === "number" && Number.isFinite(a.bgOpacity)) {
       db.bgOpacity = Math.max(0.08, Math.min(0.7, a.bgOpacity));
     }
@@ -999,8 +1117,34 @@ async function execute(cmd: string, a: any): Promise<any> {
     ) {
       db.backupLimit = a.backupLimit;
     }
+    if (a.closeAction === "tray" || a.closeAction === "quit") {
+      db.closeAction = a.closeAction;
+    }
+    if (
+      a.launchAction === "tray" ||
+      a.launchAction === "keep" ||
+      a.launchAction === "quit"
+    ) {
+      db.launchAction = a.launchAction;
+    }
+    if (
+      typeof a.defaultRam === "number" &&
+      Number.isInteger(a.defaultRam) &&
+      (a.defaultRam === 0 || (a.defaultRam >= 1024 && a.defaultRam < mb))
+    ) {
+      db.defaultRam = a.defaultRam;
+    }
+    if (typeof a.defaultJava === "string") {
+      ensure(
+        !a.defaultJava ||
+          (basename(a.defaultJava).toLowerCase() === "java.exe" &&
+            fs.statSync(a.defaultJava).isFile()),
+        "Укажите файл java.exe",
+      );
+      db.defaultJava = a.defaultJava;
+    }
     save();
-    return;
+    return "Сохранено";
   }
 
   if (cmd === "pickBackground") {
@@ -1272,7 +1416,7 @@ async function execute(cmd: string, a: any): Promise<any> {
       if (
         !(await confirm(
           "Установить содержимое?",
-          "Моды могут выполнять код на компьютере. Устанавливайте только из доверенных источников. Для модов будут загружены обязательные зависимости, если они доступны.",
+          "Моды могут выполнять код на компьютере. Устанавливайте только из доверенных источников.",
         ))
       )
         return;
@@ -1362,8 +1506,39 @@ async function execute(cmd: string, a: any): Promise<any> {
   switch (cmd) {
     case "files":
       return files(p, a);
+    case "worlds":
+      return listWorlds(p);
+    case "openWorld": {
+      const name = String(a || "");
+      ensure(
+        name && !name.includes("/") && !name.includes("\\") && !name.includes(".."),
+      );
+      const dir = join(base, "saves", name);
+      ensure(fs.existsSync(dir), "Мир не найден");
+      const e = await shell.openPath(dir);
+      ensure(!e, e);
+      return;
+    }
+    case "deleteWorld": {
+      const name = String(a || "");
+      ensure(
+        name && !name.includes("/") && !name.includes("\\") && !name.includes(".."),
+      );
+      const dir = join(base, "saves", name);
+      ensure(fs.existsSync(dir), "Мир не найден");
+      if (
+        !(await confirm(
+          "Удалить мир «" + name + "»?",
+          "Перед удалением будет создана резервная копия, а папка мира отправится в корзину.",
+        ))
+      )
+        return;
+      backup(p, "Перед удалением мира " + name);
+      await shell.trashItem(dir);
+      return "Мир перемещён в корзину";
+    }
     case "open": {
-      ensure(["", "backups", "logs", ...types].includes(a));
+      ensure(["", "backups", "logs", "saves", ...types].includes(a));
       const dir = a === "backups" ? join(root, a, p.id) : join(base, a);
       fs.mkdirSync(dir, { recursive: true });
       const e = await shell.openPath(dir);
@@ -1404,7 +1579,7 @@ async function execute(cmd: string, a: any): Promise<any> {
       if (
         !(await confirm(
           "Обновить выбранные моды?",
-          `Количество: ${list.length}. Предыдущая версия модов сохранится для быстрого отката, а миры будут скопированы.`,
+          `Количество: ${list.length}. Предыдущая версия модов сохранится для отката, а миры будут скопированы.`,
         ))
       )
         return;
@@ -1559,10 +1734,21 @@ async function execute(cmd: string, a: any): Promise<any> {
       const t0 = Date.now();
       let exitCode = 0;
       let summary = "Успешный выход";
+      const effPack = {
+        ...p,
+        java: p.java || db.defaultJava || "",
+      };
+      const effRam = p.ram || db.defaultRam || ram(p);
       try {
         const res = await worker(
           cmd,
-          { pack: p, user, refresh, ram: p.ram || ram(p) },
+          {
+            pack: effPack,
+            user,
+            refresh,
+            ram: effRam,
+            detach: db.launchAction === "quit",
+          },
           user.id,
         );
         return res;
@@ -1600,8 +1786,16 @@ async function execute(cmd: string, a: any): Promise<any> {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", () => {
-    win?.restore();
-    win?.focus();
+    if (!win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+  });
+  app.on("before-quit", () => {
+    isQuitting = true;
+    tray?.destroy();
+    tray = null;
   });
   app
     .whenReady()
@@ -1663,9 +1857,10 @@ else {
       win = new BrowserWindow({
         width: 1280,
         height: 820,
-        minWidth: 860,
-        minHeight: 580,
-        backgroundColor: "#0c0e18",
+        minWidth: 920,
+        minHeight: 600,
+        frame: false,
+        backgroundColor: "#090b12",
         icon: join(__dirname, "../dist/mark.png"),
         autoHideMenuBar: true,
         webPreferences: {
@@ -1678,17 +1873,93 @@ else {
       win.setMenu(null);
       win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       win.webContents.on("will-navigate", (e) => e.preventDefault());
+      win.on("maximize", () =>
+        win.webContents.send("win-state", { maximized: true }),
+      );
+      win.on("unmaximize", () =>
+        win.webContents.send("win-state", { maximized: false }),
+      );
       win.on("close", (e) => {
-        if (busy || queueRunning) {
+        if (isQuitting) return;
+        if (
+          busy ||
+          queueRunning ||
+          (process.env.SHD_TEST_NO_TRAY !== "1" && db.closeAction !== "quit")
+        ) {
           e.preventDefault();
-          win.minimize();
+          win.hide();
+        }
+      });
+
+      createTray();
+
+      ipcMain.handle("shd-win", (e, action) => {
+        if (
+          e.senderFrame !== win.webContents.mainFrame ||
+          !e.senderFrame.url.startsWith(pathToFileURL(entry).href)
+        ) {
+          return false;
+        }
+        if (action === "minimize") win.minimize();
+        else if (action === "maximize") {
+          if (win.isMaximized()) win.unmaximize();
+          else win.maximize();
+        } else if (action === "close") {
+          if (
+            process.env.SHD_TEST_NO_TRAY !== "1" &&
+            (busy || queueRunning || db.closeAction !== "quit")
+          ) {
+            win.hide();
+          } else {
+            isQuitting = true;
+            win.close();
+          }
+        } else if (action === "isMaximized") {
+          return win.isMaximized();
+        }
+        return true;
+      });
+
+      ipcMain.handle("shd-tray-action", async (e, action) => {
+        if (!trayWin || e.senderFrame !== trayWin.webContents.mainFrame) {
+          return;
+        }
+        trayWin.hide();
+        if (action === "open") {
+          if (win.isMinimized()) win.restore();
+          win.show();
+          win.focus();
+        } else if (action === "quit") {
+          isQuitting = true;
+          app.quit();
+        } else if (action === "quickPlay") {
+          if (busy || playing) return;
+          const recent =
+            db.packs.find((x) => x.id === db.current) ||
+            [...db.packs].sort((a, b) =>
+              (b.lastPlayed || "").localeCompare(a.lastPlayed || ""),
+            )[0];
+          if (!recent) return;
+          db.current = recent.id;
+          save();
+          busy = true;
+          try {
+            await execute("play", undefined);
+          } catch (err) {
+            if (!win.isDestroyed()) {
+              win.show();
+              win.focus();
+            }
+          } finally {
+            busy = false;
+          }
         }
       });
 
       ipcMain.handle("shd-cancel", async (e) => {
         if (
           e.senderFrame !== win.webContents.mainFrame ||
-          e.senderFrame.url !== pathToFileURL(entry).href
+          !e.senderFrame.url.startsWith(pathToFileURL(entry).href)
         ) {
           return { error: "Недопустимый источник" };
         }
@@ -1702,7 +1973,7 @@ else {
       ipcMain.handle("shd", async (e, cmd, a) => {
         if (
           e.senderFrame !== win.webContents.mainFrame ||
-          e.senderFrame.url !== pathToFileURL(entry).href
+          !e.senderFrame.url.startsWith(pathToFileURL(entry).href)
         ) {
           return { error: "Недопустимый источник" };
         }
@@ -1753,5 +2024,7 @@ else {
       );
       app.quit();
     });
-  app.on("window-all-closed", () => app.quit());
+  app.on("window-all-closed", () => {
+    if (isQuitting || process.env.SHD_TEST_NO_TRAY === "1") app.quit();
+  });
 }

@@ -8,6 +8,8 @@ export const loaders = [
 
 export const themes = ["night", "lagoon", "graphite", "obsidian"] as const;
 export type ThemeId = (typeof themes)[number];
+export type CloseAction = "tray" | "quit";
+export type LaunchAction = "tray" | "keep" | "quit";
 
 export type Pack = {
   id: string;
@@ -59,6 +61,10 @@ export type State = {
   backupLimit?: number;
   favoriteProjects?: string[];
   history?: LaunchRecord[];
+  closeAction?: CloseAction;
+  launchAction?: LaunchAction;
+  defaultRam?: number;
+  defaultJava?: string;
 };
 
 export const defaults: State = {
@@ -75,6 +81,10 @@ export const defaults: State = {
   backupLimit: 10,
   favoriteProjects: [],
   history: [],
+  closeAction: "tray",
+  launchAction: "tray",
+  defaultRam: 0,
+  defaultJava: "",
 };
 
 export const symbol = [
@@ -174,6 +184,19 @@ export function normalizeState(raw: Record<string, unknown>): State {
   const history = Array.isArray(raw.history)
     ? (raw.history.slice(0, 50) as LaunchRecord[])
     : [];
+  const closeAction: CloseAction = raw.closeAction === "quit" ? "quit" : "tray";
+  const launchAction: LaunchAction =
+    raw.launchAction === "keep" || raw.launchAction === "quit"
+      ? raw.launchAction
+      : "tray";
+  const defaultRam =
+    typeof raw.defaultRam === "number" &&
+    Number.isInteger(raw.defaultRam) &&
+    (raw.defaultRam === 0 || (raw.defaultRam >= 1024 && raw.defaultRam <= 65536))
+      ? raw.defaultRam
+      : 0;
+  const defaultJava =
+    typeof raw.defaultJava === "string" ? raw.defaultJava : "";
   return {
     packs,
     users,
@@ -188,5 +211,9 @@ export function normalizeState(raw: Record<string, unknown>): State {
     backupLimit,
     favoriteProjects,
     history,
+    closeAction,
+    launchAction,
+    defaultRam,
+    defaultJava,
   };
 }

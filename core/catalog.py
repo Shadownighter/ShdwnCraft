@@ -224,16 +224,28 @@ def search(d):
         if p and kind == "mod":
             params["modLoaderType"] = LOADERS[p["loader"]]
         rows = api("mods/search", params, True)
+        cf_loader_names = {1: "forge", 4: "fabric", 5: "quilt", 6: "neoforge"}
         return [
             dict(
                 key=str(x["id"]),
                 name=x["name"],
                 desc=x["summary"],
                 image=(x.get("logo") or {}).get("thumbnailUrl", ""),
+                gallery=((x.get("screenshots") or [{}])[0]).get("thumbnailUrl")
+                or ((x.get("screenshots") or [{}])[0]).get("url")
+                or "",
                 count=x["downloadCount"],
                 updated=x.get("dateModified", ""),
                 author=((x.get("authors") or [{}])[0]).get("name", ""),
                 categories=[c.get("name", "") for c in (x.get("categories") or [])[:3]],
+                latestVersion=((x.get("latestFilesIndexes") or [{}])[0]).get("gameVersion", ""),
+                loaders=list(
+                    dict.fromkeys(
+                        cf_loader_names[idx["modLoader"]]
+                        for idx in (x.get("latestFilesIndexes") or [])
+                        if idx.get("modLoader") in cf_loader_names
+                    )
+                ),
                 source="cf",
             )
             for x in rows
@@ -256,20 +268,59 @@ def search(d):
             offset=18 * page,
         ),
     )["hits"]
-    return [
-        dict(
+    def _mr_row(x):
+        vers = [v for v in (x.get("versions") or []) if isinstance(v, str)]
+        return dict(
             key=x["project_id"],
             name=x["title"],
             desc=x["description"],
             image=x.get("icon_url") or "",
+            gallery=x.get("featured_gallery") or ((x.get("gallery") or [""])[0]),
             count=x["downloads"],
             updated=x.get("date_modified", ""),
             author=x.get("author", ""),
             categories=(x.get("categories") or [])[:3],
+            latestVersion=vers[-1] if vers else "",
+            loaders=[c for c in (x.get("categories") or []) if c in LOADERS],
             source="mr",
         )
-        for x in rows
-    ]
+
+    return [_mr_row(x) for x in rows]
+
+
+def featured_modpacks():
+    rows = api(
+        "search",
+        dict(
+            query="",
+            facets=json.dumps([["project_type:modpack"]]),
+            index="downloads",
+            limit=12,
+            offset=0,
+        ),
+    )["hits"]
+    items = []
+    for x in rows:
+        vers = [v for v in (x.get("versions") or []) if isinstance(v, str)]
+        items.append(
+            dict(
+                key=x["project_id"],
+                name=x["title"],
+                desc=x["description"],
+                image=x.get("icon_url") or "",
+                gallery=x.get("featured_gallery") or ((x.get("gallery") or [""])[0]),
+                count=x["downloads"],
+                updated=x.get("date_modified", ""),
+                author=x.get("author", ""),
+                categories=(x.get("categories") or [])[:3],
+                latestVersion=vers[-1] if vers else "",
+                loaders=[c for c in (x.get("categories") or []) if c in LOADERS],
+                source="mr",
+            )
+        )
+    with_art = [i for i in items if i["gallery"]]
+    without_art = [i for i in items if not i["gallery"]]
+    return (with_art + without_art)[:8]
 
 
 class ManualDownloadOnly(Problem):
@@ -915,6 +966,8 @@ def process(d):
     base.mkdir(exist_ok=True, parents=True)
     if cmd == "search":
         return search(d)
+    if cmd == "featuredModpacks":
+        return featured_modpacks()
     if cmd == "projectInfo":
         return project_info(d, base / p["id"] if p else base)
     if cmd == "optimizationPreset":

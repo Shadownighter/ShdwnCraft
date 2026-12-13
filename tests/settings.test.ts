@@ -74,4 +74,20 @@ test("миграция состояния 0.2.0 к актуальной схем
   assert.deepEqual(next.favoriteProjects, []);
   assert.equal(next.packs[0].favorite, false);
   assert.equal(next.packs[0].playTime, 0);
+  assert.equal(next.closeAction, "tray");
+  assert.equal(next.launchAction, "tray");
+  assert.equal(next.defaultRam, 0);
+  assert.equal(next.defaultJava, "");
+
+  const custom = normalizeState({
+    ...legacy,
+    closeAction: "quit",
+    launchAction: "keep",
+    defaultRam: 4096,
+    defaultJava: "C:/Java/bin/javaw.exe",
+  });
+  assert.equal(custom.closeAction, "quit");
+  assert.equal(custom.launchAction, "keep");
+  assert.equal(custom.defaultRam, 4096);
+  assert.equal(custom.defaultJava, "C:/Java/bin/javaw.exe");
 });

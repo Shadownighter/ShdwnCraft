@@ -14,6 +14,7 @@ const { _electron } = require("playwright"),
         "--user-data-dir=" + home,
         process.env.SHD_TEST_APP || ".",
       ],
+      env: { ...process.env, SHD_TEST_NO_TRAY: "1" },
       timeout: 15000,
     });
     const w = await app.firstWindow({ timeout: 15000 });
@@ -30,7 +31,10 @@ const { _electron } = require("playwright"),
     const check = async (text) =>
       w.getByText(text, { exact: true }).first().waitFor();
 
-    await check("Твоя первая сборка");
+    // Стартовый экран (Главный Hero и frameless titlebar)
+    await check("Твой мир — твои правила");
+    await w.locator('[data-win="minimize"]').waitFor();
+    await w.locator('[data-win="close"]').waitFor();
 
     // Профиль
     await click("nav:Users");
@@ -38,9 +42,9 @@ const { _electron } = require("playwright"),
     await click("offline");
     await check("Test_Profile");
 
-    // Настройки: подключения, темы, low-spec, хранилище
+    // Настройки: подключения, автосохранение тем, low-spec, трей, хранилище
     await click("nav:Settings");
-    await w.getByText("Расширенные параметры подключений (для владельца)").click();
+    await w.getByText("Расширенные ключи и канал обновлений").click();
     await click("providersDialog");
     await w.locator("#SHD_CF_KEY").waitFor();
     assert.equal(
@@ -48,17 +52,25 @@ const { _electron } = require("playwright"),
       "password",
     );
     await click("cancel");
-    await w.selectOption("#theme", "obsidian");
-    await w.uncheck("#motion");
-    await w.check("#lowSpec");
-    await click("theme");
-    await w.waitForSelector("body.still.low-spec");
-    assert.equal(await w.locator("html").getAttribute("data-theme"), "obsidian");
-    await click("storageInfo");
-    await w.getByText("Игра и Java", { exact: true }).waitFor();
 
-    // Редактор скинов: заливка, undo, redo, ракурсы
+    await w.selectOption("#set-theme", "obsidian");
+    await w.waitForFunction(
+      () => document.documentElement.getAttribute("data-theme") === "obsidian",
+    );
+    await w.uncheck("#set-motion");
+    await w.waitForSelector("body.still");
+    await w.check("#set-lowSpec");
+    await w.waitForSelector("body.still.low-spec");
+    await w.selectOption("#set-closeAction", "quit");
+    await w.selectOption("#set-launchAction", "keep");
+    await idle();
+    await click("storageInfo");
+    await w.getByText(/Игра:/).first().waitFor();
+
+    // Редактор скинов: слои, заливка, undo, redo, ракурсы
     await click("nav:Shirt");
+    await w.locator('[data-layer="overlay"]').click();
+    await w.locator('[data-layer="base"]').click();
     await click("fill");
     await w.locator("#paint").click();
     await click("undo");
@@ -69,7 +81,7 @@ const { _electron } = require("playwright"),
     await click("nav:Compass");
     await click("type:mod");
 
-    // Создание сборки без сети (через кэш versions.json)
+    // Офлайн-фикстура для сборок
     await click("nav:House");
     fs.writeFileSync(
       path.join(home, "versions.json"),
@@ -96,17 +108,21 @@ const { _electron } = require("playwright"),
     const game = path.join(home, "instances", db.current),
       saves = path.join(game, "saves"),
       world = path.join(saves, "Test");
-    fs.mkdirSync(world);
+    fs.mkdirSync(world, { recursive: true });
     fs.writeFileSync(path.join(world, "level.dat"), "snapshot 1");
     fs.writeFileSync(path.join(game, "mods", "example.jar"), "test");
 
+    // Вкладка Миры и Моды (переключатель вкл/выкл)
+    await click("dir:worlds");
+    await check("Test");
     await click("dir:mods");
     await click("toggle:0");
-    await w.getByText("Включить", { exact: true }).waitFor();
+    await w.locator('[data-cmd="toggle:0"][title="Включить"]').waitFor();
     assert(fs.existsSync(path.join(game, "mods", "example.jar.disabled")));
 
-    // Проверка восстановления мира из бэкапа с метаданными
+    // Проверка восстановления мира из бэкапа через меню ⋯
     fs.writeFileSync(path.join(world, "level.dat"), "current");
+    await click("togglePackMenu");
     await click("restoreList");
     await w.locator('[data-cmd^="restore:"]').first().click();
     await w.locator("dialog").waitFor({ state: "hidden" });
@@ -135,7 +151,7 @@ const { _electron } = require("playwright"),
     assert.notEqual(second.current, db.current);
     assert.equal(second.packs[1].mc, "24w03a");
 
-    // Ручной файл и клонирование
+    // Ручной файл и клонирование через меню ⋯
     await w.selectOption("#choose", db.current);
     await idle();
     await w.waitForSelector('[data-cmd="toggle:0"]');
@@ -156,6 +172,7 @@ const { _electron } = require("playwright"),
     );
 
     fs.writeFileSync(path.join(game, "options.txt"), "fixture settings");
+    await click("togglePackMenu");
     await click("clone");
     await w.waitForFunction(
       () => document.querySelectorAll("#choose option").length === 3,
@@ -172,6 +189,13 @@ const { _electron } = require("playwright"),
     );
     assert(fs.existsSync(path.join(cloned, "mods", "example.jar.disabled")));
     assert.deepEqual(fs.readdirSync(path.join(cloned, "saves")), []);
+
+    // Быстрая палитра команд Ctrl+K
+    await w.keyboard.press("Control+k");
+    await w.locator("#cmd-input").waitFor();
+    await w.fill("#cmd-input", "Каталог");
+    await w.keyboard.press("Escape");
+    await w.locator("#cmd-palette").waitFor({ state: "hidden" });
 
     // Проверка избранного и компактного окна (1366x768 @ 125% DPI ~ 1090x610)
     await w.setViewportSize({ width: 1090, height: 610 });

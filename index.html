@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' shd-local: data: blob: https://cdn.modrinth.com https://media.forgecdn.net; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' shd-local: data: blob: https://cdn.modrinth.com https://*.modrinth.com https://media.forgecdn.net https://mediafilez.forgecdn.net https://edge.forgecdn.net; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>ShdwnCraft</title>
@@ -15,13 +15,20 @@
       <div class="splash-card">
         <img src="./mark.png" alt="ShdwnCraft" />
         <strong>ShdwnCraft</strong>
-        <span>Подготовка рабочего пространства…</span>
+        <span>Подготовка…</span>
       </div>
     </div>
-    <aside></aside>
-    <main></main>
+    <div id="app-shell">
+      <header id="titlebar"></header>
+      <div id="workspace">
+        <aside id="sidebar"></aside>
+        <main id="content"></main>
+      </div>
+    </div>
     <dialog></dialog>
-    <div id="dock" hidden></div>
+    <div id="popover-layer" hidden></div>
+    <div id="ctx-menu" hidden></div>
+    <div id="cmd-palette" hidden></div>
     <div id="toasts" role="status" aria-live="polite"></div>
     <script type="module" src="/src/ui.ts"></script>
   </body>

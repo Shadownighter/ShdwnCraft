@@ -489,6 +489,25 @@ def game(d):
     log_dir = folder / "logs"
     log_dir.mkdir(exist_ok=True, parents=True)
     launch_log = log_dir / "launcher-launch.log"
+    if d.get("detach"):
+        flags = 0
+        if sys.platform == "win32":
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+            )
+        log_f = launch_log.open("w", encoding="utf8", errors="replace")
+        subprocess.Popen(
+            cmd,
+            cwd=folder,
+            env=clean,
+            stdin=subprocess.DEVNULL,
+            stdout=log_f,
+            stderr=subprocess.STDOUT,
+            creationflags=flags,
+            close_fds=True,
+        )
+        event(playing=True)
+        return "Игра запущена"
     with launch_log.open("w", encoding="utf8", errors="replace") as log_file:
         with subprocess.Popen(
             cmd,

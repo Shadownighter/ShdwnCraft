@@ -1,0 +1,191 @@
+import {
+  Button,
+  Card,
+  Dropdown,
+  Tabs,
+  esc,
+  fmtBytes,
+  fmtDate,
+  fmtDuration,
+} from "../components";
+import { icon } from "../icons";
+import { currentPack, loaderLabel, store } from "../store";
+
+export function renderPacks(): string {
+  const st = store.state;
+  const p = currentPack();
+
+  const topBar = `<div class="split">
+    <div class="row">
+      ${
+        p
+          ? `<div style="min-width:250px;max-width:340px">${Dropdown(
+              "choose",
+              Object.fromEntries(
+                st.packs.map((x) => [
+                  x.id,
+                  `${x.favorite ? "★ " : ""}${x.icon} ${x.name}`,
+                ]),
+              ),
+              p.id,
+              "",
+              "Активная сборка",
+            )}</div>`
+          : ""
+      }
+    </div>
+    <div class="row">
+      ${Button({ cmd: "new", label: "Новая сборка", ico: "Plus", variant: p ? "default" : "primary" })}
+      ${Button({ cmd: "inspectImport", label: "Импорт", ico: "Download" })}
+    </div>
+  </div>`;
+
+  if (!p) {
+    return `${topBar}<div class="empty">Пока нет сборок. Нажмите «Новая сборка» или импортируйте архив .mrpack / .zip / .shdwn.</div>`;
+  }
+
+  const headerCard = Card(`
+    <div class="split">
+      <div class="row" style="gap:14px">
+        <span class="pack-badge" style="width:48px;height:48px;font-size:24px">${p.icon}</span>
+        <div class="stack" style="gap:4px">
+          <div class="row" style="gap:8px">
+            <h2>${esc(p.name)}</h2>
+            ${Button({
+              cmd: `favPack:${p.id}`,
+              ico: "Star",
+              variant: "icon",
+              active: !!p.favorite,
+              title: p.favorite ? "Убрать из избранного" : "В избранное",
+            })}
+          </div>
+          <div class="row" style="gap:6px">
+            <span class="tag">${esc(p.mc)}</span>
+            <span class="tag is-accent">${esc(loaderLabel(p.loader))}${p.build ? " " + esc(p.build) : ""}</span>
+            <span class="tag">${p.ram || st.defaultRam || p.recommended} МБ RAM</span>
+            ${p.playTime ? `<span class="tag">${icon("Clock", 12)} ${fmtDuration(p.playTime)}</span>` : ""}
+          </div>
+        </div>
+      </div>
+
+      <div class="row" style="gap:8px">
+        ${Button({ cmd: "open", ico: "FolderOpen", variant: "icon", title: "Открыть папку сборки" })}
+        ${Button({ cmd: "open:logs", ico: "FileText", variant: "icon", title: "Открыть папку logs" })}
+        <div class="menu-anchor">
+          ${Button({ cmd: "togglePackMenu", ico: "MoreHorizontal", variant: "icon", title: "Ещё действия" })}
+          <div id="pack-more-menu" class="menu-drop" hidden>
+            <button type="button" data-cmd="repair" class="ctx-item">${icon("RefreshCw", 15)}<span>Установить / проверить</span></button>
+            ${p.loader !== "vanilla" ? `<button type="button" data-cmd="optPreset" class="ctx-item">${icon("Zap", 15)}<span>Оптимизация FPS</span></button>` : ""}
+            <button type="button" data-cmd="clone" class="ctx-item">${icon("Copy", 15)}<span>Копия сборки</span></button>
+            <button type="button" data-cmd="export" class="ctx-item">${icon("ArrowUpFromLine", 15)}<span>Экспорт (.shdwn)</span></button>
+            <div class="ctx-sep"></div>
+            <button type="button" data-cmd="backup" class="ctx-item">${icon("Archive", 15)}<span>Сделать бэкап миров</span></button>
+            <button type="button" data-cmd="restoreList" class="ctx-item">${icon("RotateCcw", 15)}<span>Восстановить миры</span></button>
+            <div class="ctx-sep"></div>
+            <button type="button" data-cmd="deletePack" class="ctx-item is-danger">${icon("Trash2", 15)}<span>Удалить сборку</span></button>
+          </div>
+        </div>
+        ${Button({ cmd: "edit", label: "Настроить", ico: "SlidersHorizontal" })}
+        ${Button({ cmd: "play", label: "Играть", ico: "Play", variant: "primary" })}
+      </div>
+    </div>
+  `);
+
+  const tabBar = `<div class="split">
+    ${Tabs(
+      [
+        { id: "mods", label: "Моды", count: store.packTab === "mods" ? store.items.length : undefined },
+        { id: "resourcepacks", label: "Ресурспаки", count: store.packTab === "resourcepacks" ? store.items.length : undefined },
+        { id: "shaderpacks", label: "Шейдеры", count: store.packTab === "shaderpacks" ? store.items.length : undefined },
+        { id: "worlds", label: "Миры", count: store.packTab === "worlds" ? store.worlds.length : undefined },
+      ],
+      store.packTab,
+      "dir",
+    )}
+    <div class="row">
+      ${
+        store.packTab === "mods" && p.loader !== "vanilla"
+          ? Button({ cmd: "checkModUpdates", label: "Обновления", ico: "RefreshCw" })
+          : ""
+      }
+      ${
+        store.packTab === "mods" && store.hasRollback
+          ? Button({ cmd: "rollbackMods", label: "Откат", ico: "Undo2" })
+          : ""
+      }
+      ${
+        store.packTab !== "worlds"
+          ? Button({ cmd: "manualFile", label: "Из файла", ico: "FolderOpen" }) +
+            Button({ cmd: "add", label: "Каталог", ico: "Plus" })
+          : Button({ cmd: "open:saves", label: "Папка saves", ico: "FolderOpen" })
+      }
+    </div>
+  </div>`;
+
+  let bodyHtml = "";
+  if (store.packTab === "worlds") {
+    const q = store.fileQuery.trim().toLowerCase();
+    const list = q
+      ? store.worlds.filter((w) => w.name.toLowerCase().includes(q))
+      : store.worlds;
+    bodyHtml = Card(`
+      <div class="stack">
+        <div class="split">
+          <small>Миров: ${store.worlds.length}</small>
+          <input id="file-filter" class="ui-input" style="max-width:220px" placeholder="Поиск мира…" value="${esc(store.fileQuery)}">
+        </div>
+        ${
+          list.length
+            ? `<div class="item-list">${list
+                .map(
+                  (w) => `<div class="item-row">
+                    <span class="grow"><strong>${esc(w.name)}</strong><br><small>${fmtBytes(w.sizeBytes)} · ${fmtDate(w.updatedAt)}</small></span>
+                    ${Button({ cmd: `openWorld:${w.name}`, ico: "FolderOpen", variant: "icon", title: "Открыть папку мира" })}
+                    ${Button({ cmd: `deleteWorld:${w.name}`, ico: "Trash2", variant: "icon", extraClass: "is-danger", title: "Удалить мир (с бэкапом)" })}
+                  </div>`,
+                )
+                .join("")}</div>`
+            : `<p>Миров пока нет. Они появятся после первого создания мира в игре.</p>`
+        }
+      </div>
+    `);
+  } else {
+    const q = store.fileQuery.trim().toLowerCase();
+    const filtered = q
+      ? store.items.filter((x) => x.toLowerCase().includes(q))
+      : store.items;
+    bodyHtml = Card(`
+      <div class="stack">
+        <div class="split">
+          <small>Файлов: ${store.items.length}${q ? ` (найдено ${filtered.length})` : ""}</small>
+          <div class="row">
+            <input id="file-filter" class="ui-input" style="width:220px" placeholder="Фильтр по названию…" value="${esc(store.fileQuery)}">
+            ${Button({ cmd: `open:${store.packTab}`, ico: "FolderOpen", variant: "icon", title: "Открыть папку" })}
+          </div>
+        </div>
+        ${
+          store.packTab === "shaderpacks"
+            ? `<small>Для работы шейдеров в сборке должен быть установлен Iris или Oculus.</small>`
+            : ""
+        }
+        ${
+          filtered.length
+            ? `<div class="item-list">${filtered
+                .map((x) => {
+                  const idx = store.items.indexOf(x);
+                  const off = x.endsWith(".disabled");
+                  return `<div class="item-row ${off ? "is-disabled" : ""}">
+                    <span class="grow">${esc(x.replace(/\.disabled$/, ""))}</span>
+                    <input type="checkbox" class="ui-switch" data-cmd="toggle:${idx}" ${off ? "" : "checked"} title="${off ? "Включить" : "Отключить"}">
+                    ${Button({ cmd: `trash:${idx}`, ico: "Trash2", variant: "icon", extraClass: "is-danger", title: "Удалить в корзину" })}
+                  </div>`;
+                })
+                .join("")}</div>`
+            : `<p>Здесь пока пусто.</p>`
+        }
+      </div>
+    `);
+  }
+
+  return `${topBar}${headerCard}${tabBar}${bodyHtml}`;
+}

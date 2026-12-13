@@ -5,16 +5,18 @@
 Приложение построено на связке **Electron + TypeScript + Vite** (оболочка, UI, файловая система, защита секретов, обновления) и изолированного **CPython 3.13.12 + minecraft-launcher-lib 8.0** (установка Minecraft, Java, загрузчиков, каталог Modrinth/CurseForge, запуск игры).
 
 - `src/main.ts` — главный процесс Electron:
+  - Безрамочное главное окно (`frame: false`) с IPC `shd-win` и кастомное тёмное popup-окно системного трея (`#tray`, IPC `shd-tray-action`), настраиваемое поведение при закрытии (`closeAction`) и при запуске игры (`launchAction`: сворачивать / оставлять / закрывать с отсоединением процесса).
   - Регистрация локальной схемы `shd-local://bg/<file>` для безопасной загрузки пользовательского фона из `userData/backgrounds/`.
   - IPC-шлюзы `shd` и `shd-cancel` с проверкой `senderFrame` и `entry` URL.
   - Очередь загрузок (`enqueue`, `retryQueue`, `clearQueue`) с поддержкой отмены активного дочернего процесса Python (`taskkill /T /F` на Windows).
-  - Управление сборками (`library.json` с миграцией `normalizeState`), резервными копиями миров (`backups/<packId>/<timestamp>/` + `backup-meta.json`, лимит хранения с защитой единственной копии), историей запусков, игровым временем и подсчётом места на диске.
+  - Управление сборками (`library.json` с миграцией `normalizeState`), резервными копиями миров (`backups/<packId>/<timestamp>/` + `backup-meta.json`, лимит хранения с защитой единственной копии), управлением мирами (`worlds`, `openWorld`, `deleteWorld`), историей запусков, игровым временем и подсчётом места на диске.
   - Диагностика вылетов (`analyzeCrash`, `sanitizeReport`) и явные состояния автообновлений через `electron-updater`.
-- `src/preload.ts` — минимальный `contextBridge` (`call`, `cancel`, `progress`, `queue`) без доступа к Node.js из renderer.
-- `src/ui.ts`, `src/style.css`, `src/i18n.ts` — интерфейс без внешних фреймворков:
+- `src/preload.ts` — минимальный `contextBridge` (`call`, `cancel`, `winControl`, `trayAction`, `progress`, `queue`, `onWindowState`, `onPlayingState`, `onTraySync`) без доступа к Node.js из renderer.
+- `src/ui.ts`, `src/ui/` (`tokens.css`, `icons.ts`, `routes.ts`, `components.ts`, `store.ts`, `pages/*.ts`), `src/style.css`, `src/i18n.ts` — модульный интерфейс без внешних фреймворков:
+  - Реестр разделов и бокового меню в `src/ui/routes.ts`, переиспользуемые UI-компоненты на CSS-переменных, палитра быстрых команд (`Ctrl+K`), контекстное меню ПКМ и всплывающий виджет загрузок.
   - Словарь `ru` в `src/i18n.ts` для будущего перевода.
-  - 4 темы (`night`, `lagoon`, `graphite`, `obsidian`), настройка акцента, пользовательский фон, отключаемые анимации и режим для слабых ПК (`lowSpec`).
-  - Неблокирующий прогресс-док со скоростью, ETA, очередью и кнопкой «Отмена»; toast-уведомления; 3-колоночная студия скинов на базе `skinview3d`.
+  - 4 темы (`night`, `lagoon`, `graphite`, `obsidian`), настройка акцента, пользовательский фон, отключаемые анимации и режим для слабых ПК (`lowSpec`), автосохранение настроек.
+  - 3-колоночная студия скинов на базе `skinview3d` с поддержкой основного и внешнего слоёв.
 - `src/settings.ts` — типы данных, валидация, расчёт рекомендуемой RAM и `normalizeState`.
 - `src/integrations.ts` — валидация и изоляция переменных `SHD_*` (в процесс игры `SHD_*` не передаются).
 - `src/diagnostics.ts` — распознавание частых причин сбоев Minecraft и очистка отчётов от приватных данных.
