@@ -775,20 +775,37 @@ async function processQueue() {
 
 function showTrayMenu() {
   if (!trayWin || trayWin.isDestroyed()) return;
-  const recentPack =
-    db.packs.find((x) => x.id === db.current) ||
-    [...db.packs].sort((a, b) =>
-      (b.lastPlayed || "").localeCompare(a.lastPlayed || ""),
-    )[0];
+  const sortedPacks = [...db.packs]
+    .sort((a, b) => {
+      if (a.id === db.current) return -1;
+      if (b.id === db.current) return 1;
+      if (!!a.favorite !== !!b.favorite) return a.favorite ? -1 : 1;
+      return (b.lastPlayed || "").localeCompare(a.lastPlayed || "");
+    })
+    .slice(0, 8);
   const hasUser = db.users.some((u) => u.id === db.active);
+  const status = playing ? "playing" : busy || queueRunning ? "busy" : "ready";
   trayWin.webContents.send("tray-sync", {
-    packName: recentPack ? recentPack.name : "",
-    canPlay: !!(recentPack && hasUser && !busy && !playing),
+    status,
+    canPlay: !!(sortedPacks.length && hasUser && !busy && !playing),
+    packs: sortedPacks.map((p) => ({
+      id: p.id,
+      name: p.name,
+      mc: p.mc,
+      loader: p.loader,
+      icon: p.icon,
+      current: p.id === db.current,
+    })),
   });
   const pt = screen.getCursorScreenPoint();
   const wa = screen.getDisplayNearestPoint(pt).workArea;
-  const w = 248,
-    h = 152;
+  const w = 280;
+  const baseH = status === "busy" ? 268 : 226;
+  const h = Math.min(
+    376,
+    wa.height - 24,
+    baseH + (sortedPacks.length ? Math.min(sortedPacks.length, 3) * 38 + 20 : 0),
+  );
   const x = Math.min(Math.max(wa.x + 8, pt.x - w + 16), wa.x + wa.width - w - 8);
   const y = Math.min(Math.max(wa.y + 8, pt.y - h - 8), wa.y + wa.height - h - 8);
   trayWin.setBounds({ x, y, width: w, height: h });
@@ -812,13 +829,13 @@ function createTray() {
   tray.on("right-click", () => showTrayMenu());
 
   trayWin = new BrowserWindow({
-    width: 248,
-    height: 152,
+    width: 280,
+    height: 300,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
     skipTaskbar: true,
-    resizable: false,
+    resizable: true,
     show: false,
     backgroundColor: "#00000000",
     webPreferences: {
@@ -1794,6 +1811,8 @@ else {
   });
   app.on("before-quit", () => {
     isQuitting = true;
+    cancelled = true;
+    if (!playing) killActiveChild();
     tray?.destroy();
     tray = null;
   });
@@ -1925,16 +1944,34 @@ else {
           return;
         }
         trayWin.hide();
-        if (action === "open") {
+        const actStr = String(action || "");
+        if (actStr === "open") {
           if (win.isMinimized()) win.restore();
           win.show();
           win.focus();
-        } else if (action === "quit") {
+        } else if (actStr === "quit") {
           isQuitting = true;
+          cancelled = true;
+          if (!playing) killActiveChild();
           app.quit();
-        } else if (action === "quickPlay") {
+        } else if (actStr === "cancel") {
+          cancelled = true;
+          downloadQueue = downloadQueue.filter((x) => x.status === "running");
+          emitQueue();
+          killActiveChild();
+        } else if (actStr.startsWith("nav:")) {
+          const page = actStr.slice(4);
+          if (win.isMinimized()) win.restore();
+          win.show();
+          win.focus();
+          if (["House", "Boxes", "Compass", "Shirt", "Users", "Settings"].includes(page)) {
+            win.webContents.send("navigate", page);
+          }
+        } else if (actStr === "quickPlay" || actStr.startsWith("play:")) {
           if (busy || playing) return;
+          const targetId = actStr.startsWith("play:") ? actStr.slice(5) : "";
           const recent =
+            (targetId && db.packs.find((x) => x.id === targetId)) ||
             db.packs.find((x) => x.id === db.current) ||
             [...db.packs].sort((a, b) =>
               (b.lastPlayed || "").localeCompare(a.lastPlayed || ""),
@@ -1945,7 +1982,7 @@ else {
           busy = true;
           try {
             await execute("play", undefined);
-          } catch (err) {
+          } catch {
             if (!win.isDestroyed()) {
               win.show();
               win.focus();

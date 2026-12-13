@@ -13,6 +13,20 @@ contextBridge.exposeInMainWorld("shd", {
     ipcRenderer.on("win-state", (_, state) => fn(state)),
   onPlayingState: (fn: (state: { playing: boolean; packId?: string }) => void) =>
     ipcRenderer.on("playing-state", (_, state) => fn(state)),
-  onTraySync: (fn: (payload: { packName: string; canPlay: boolean }) => void) =>
-    ipcRenderer.on("tray-sync", (_, payload) => fn(payload)),
+  onTraySync: (
+    fn: (payload: {
+      status: "ready" | "playing" | "busy";
+      canPlay: boolean;
+      packs: {
+        id: string;
+        name: string;
+        mc: string;
+        loader: string;
+        icon: string;
+        current: boolean;
+      }[];
+    }) => void,
+  ) => ipcRenderer.on("tray-sync", (_, payload) => fn(payload)),
+  onNavigate: (fn: (page: string) => void) =>
+    ipcRenderer.on("navigate", (_, page) => fn(page)),
 });

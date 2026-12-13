@@ -37,20 +37,67 @@ import { renderSettings } from "./ui/pages/settings";
 
 // Отдельный сверхлёгкий режим для кастомного тёмного меню системного трея
 if (location.hash === "#tray") {
+  type TrayPack = {
+    id: string;
+    name: string;
+    mc: string;
+    loader: string;
+    icon: string;
+    current: boolean;
+  };
+  type TrayPayload = {
+    status: "ready" | "playing" | "busy";
+    canPlay: boolean;
+    packs: TrayPack[];
+  };
+
+  const renderTrayMenu = (info: TrayPayload) => {
+    const statusLabel =
+      info.status === "playing"
+        ? "Играет"
+        : info.status === "busy"
+          ? "Занято"
+          : "Готов";
+    const statusClass = info.status === "ready" ? "is-ready" : "is-busy";
+    const packsHtml = info.packs.length
+      ? `<div class="tray-label">Быстрый запуск</div>
+         ${info.packs
+           .map(
+             (p) => `<button type="button" class="tray-item ${p.current ? "is-current" : ""}" data-tray="play:${esc(p.id)}" ${info.canPlay ? "" : "disabled"} title="${esc(p.name)} · ${esc(p.mc)}">
+               ${icon("Play", 14)}
+               <span class="tray-item-name">${esc(p.name)}</span>
+               <small class="tray-item-meta">${esc(p.mc)}</small>
+             </button>`,
+           )
+           .join("")}`
+      : "";
+
+    document.body.innerHTML = `<div class="tray-popup">
+      <div class="tray-head">
+        <img src="./mark.png" alt="">
+        <span class="tray-title">ShdwnCraft</span>
+        <span class="tray-badge ${statusClass}">${statusLabel}</span>
+      </div>
+      <div class="tray-scroll" id="tray-scroll">
+        <button type="button" class="tray-item" data-tray="open">${icon("House", 15)}<span class="tray-item-name">Открыть ShdwnCraft</span></button>
+        ${info.status === "busy" ? `<button type="button" class="tray-item is-warn" data-tray="cancel">${icon("X", 15)}<span class="tray-item-name">Отменить операцию</span></button>` : ""}
+        ${packsHtml}
+        <div class="tray-sep"></div>
+        <button type="button" class="tray-item" data-tray="nav:Boxes">${icon("Boxes", 15)}<span class="tray-item-name">Мои сборки</span></button>
+        <button type="button" class="tray-item" data-tray="nav:Compass">${icon("Compass", 15)}<span class="tray-item-name">Каталог</span></button>
+        <button type="button" class="tray-item" data-tray="nav:Settings">${icon("Settings", 15)}<span class="tray-item-name">Настройки</span></button>
+      </div>
+      <div class="tray-foot">
+        <button type="button" class="tray-item is-danger" data-tray="quit">${icon("Power", 15)}<span class="tray-item-name">Выход</span></button>
+      </div>
+    </div>`;
+    const sc = document.querySelector("#tray-scroll");
+    if (sc) sc.scrollTop = 0;
+  };
+
   document.body.className = "tray-mode";
-  document.body.innerHTML = `<div class="tray-popup">
-    <div class="tray-head">ShdwnCraft</div>
-    <button type="button" class="tray-item" data-tray="open">${icon("House", 15)}<span>Открыть ShdwnCraft</span></button>
-    <button type="button" class="tray-item" id="tray-play" data-tray="quickPlay">${icon("Play", 15)}<span id="tray-play-label">Быстрый запуск</span></button>
-    <div class="tray-sep"></div>
-    <button type="button" class="tray-item is-danger" data-tray="quit">${icon("Power", 15)}<span>Выход</span></button>
-  </div>`;
-  api.onTraySync?.((info: { packName: string; canPlay: boolean }) => {
-    const btn = document.querySelector<HTMLButtonElement>("#tray-play")!;
-    const lbl = document.querySelector("#tray-play-label")!;
-    lbl.textContent = info.packName ? `Запустить: ${info.packName}` : "Быстрый запуск";
-    btn.disabled = !info.canPlay;
-  });
+  renderTrayMenu({ status: "ready", canPlay: false, packs: [] });
+  api.onTraySync?.((info: TrayPayload) => renderTrayMenu(info));
   document.addEventListener("click", (e) => {
     const act = (e.target as HTMLElement).closest<HTMLElement>("[data-tray]")
       ?.dataset.tray;
@@ -58,6 +105,8 @@ if (location.hash === "#tray") {
   });
   // В окне трея основной интерфейс не инициализируем
 } else {
+
+let authWaiting = false;
 
 const $ = <T extends HTMLElement = HTMLElement>(q: string) =>
   document.querySelector<T>(q)!;
@@ -372,9 +421,10 @@ async function run(fn: () => Promise<void>) {
     await fn();
   } catch (e) {
     const msg = (e as Error).message;
+    const isCancel = msg === "Операция отменена пользователем";
     const errEl = modal.open ? modal.querySelector("#error") : null;
     if (errEl) errEl.textContent = msg;
-    else notify(msg, "error");
+    else notify(isCancel ? "Операция отменена" : msg, isCancel ? "info" : "error");
   } finally {
     store.working = false;
     document.body.classList.remove("busy");
@@ -876,9 +926,27 @@ async function act(code: string) {
     case "offline":
       message = await call("offline", val("nickname"));
       break;
-    case "auth":
-      message = await call("auth", arg);
+    case "auth": {
+      authWaiting = true;
+      modal.innerHTML = `<div class="stack">
+        <div class="row"><span class="tag is-accent">Авторизация</span></div>
+        <h2>Вход через ${esc(arg)}</h2>
+        <p>Открыта страница входа в браузере. Завершите вход или нажмите «Отменить вход», если вы закрыли браузер.</p>
+        <div class="bar indeterminate"><span></span></div>
+        <div class="split">
+          <span></span>
+          ${Button({ cmd: "cancelOp", label: "Отменить вход", ico: "X", extraClass: "is-danger" })}
+        </div>
+      </div>`;
+      modal.showModal();
+      try {
+        message = await call("auth", arg);
+      } finally {
+        authWaiting = false;
+        if (modal.open) modal.close();
+      }
       break;
+    }
     case "account":
     case "forget":
       await call(cmd, store.state.users[Number(arg)].id);
@@ -1073,7 +1141,18 @@ api.onPlayingState?.(({ playing }: { playing: boolean }) => {
   renderSidebar();
 });
 
+api.onNavigate?.((page: RouteId) => {
+  if (store.working) return;
+  store.page = page;
+  void run(render);
+});
+
+modal.addEventListener("cancel", () => {
+  if (authWaiting) void api.cancel();
+});
+
 modal.addEventListener("close", () => {
+  if (authWaiting) void api.cancel();
   if (!modal.open) modal.replaceChildren();
 });
 
@@ -1103,6 +1182,27 @@ document.addEventListener("click", (e) => {
     return;
   }
   const cmdId = target.closest<HTMLElement>("[data-cmd]")?.dataset.cmd;
+  if (cmdId === "cancelOp") {
+    void api.cancel();
+    if (authWaiting && modal.open) modal.close();
+    notify("Отмена операции…", "info");
+    return;
+  }
+  if (cmdId === "togglePopover") {
+    store.popoverOpen = !store.popoverOpen;
+    renderPopover();
+    return;
+  }
+  if (cmdId === "openCmd") {
+    store.cmdOpen = true;
+    renderCommandPalette();
+    return;
+  }
+  if (cmdId === "cancel") {
+    if (authWaiting) void api.cancel();
+    modal.close();
+    return;
+  }
   if (cmdId) void run(() => act(cmdId));
 });
 

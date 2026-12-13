@@ -36,11 +36,19 @@ const { _electron } = require("playwright"),
     await w.locator('[data-win="minimize"]').waitFor();
     await w.locator('[data-win="close"]').waitFor();
 
-    // Профиль
+    // Профиль и отмена входа Ely.by (не блокирует интерфейс при закрытии браузера)
     await click("nav:Users");
     await w.fill("#nickname", "Test_Profile");
     await click("offline");
     await check("Test_Profile");
+    await app.evaluate(({ shell }) => {
+      shell.openExternal = async () => {};
+    });
+    await w.locator('[data-cmd="auth:Ely.by"]').click();
+    await check("Вход через Ely.by");
+    await w.locator('dialog [data-cmd="cancelOp"]').click();
+    await w.locator("dialog").waitFor({ state: "hidden" });
+    await idle();
 
     // Настройки: подключения, автосохранение тем, low-spec, трей, хранилище
     await click("nav:Settings");

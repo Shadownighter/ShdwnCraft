@@ -177,7 +177,10 @@ def oauth(kind, refresh=""):
                 ely_params["code_challenge"] = challenge
                 ely_params["code_challenge_method"] = "S256"
             url = "https://account.ely.by/oauth2/v1?" + urlencode(ely_params)
-        with HTTPServer(("127.0.0.1", 38643), Callback) as server:
+        class ReuseHTTPServer(HTTPServer):
+            allow_reuse_address = True
+
+        with ReuseHTTPServer(("127.0.0.1", 38643), Callback) as server:
             server.timeout = 1
             end = time.monotonic() + 180
             progress("Завершите вход в браузере…", stage="auth")
