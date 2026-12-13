@@ -272,6 +272,10 @@ def search(d):
     ]
 
 
+class ManualDownloadOnly(Problem):
+    pass
+
+
 def cf_file(project, fileid=None, kind=None, p=None):
     project = int(project)
     if fileid:
@@ -285,7 +289,10 @@ def cf_file(project, fileid=None, kind=None, p=None):
         rows = api(f"mods/{project}/files", params, True)
         need(rows, "Нет совместимых файлов")
         f = next((i for i in rows if i["releaseType"] == 1), rows[0])
-    need(f.get("downloadUrl"), "Автор запретил загрузку через сторонние лаунчеры.")
+    if not f.get("downloadUrl"):
+        raise ManualDownloadOnly(
+            "Этот проект на CurseForge доступен только для скачивания через браузер. Откройте страницу проекта, скачайте файл и добавьте его через «Импорт» или «Из файла»."
+        )
     return dict(
         name=f["fileName"],
         url=f["downloadUrl"],
@@ -365,6 +372,7 @@ def project_info(d, folder):
     installed_ids = _installed_project_ids(folder) if p and folder.exists() else set()
     info = dict(
         compatible=False,
+        manualDownload=False,
         fileName="",
         versionNumber="",
         gameVersions=[],
@@ -421,6 +429,9 @@ def project_info(d, folder):
             target = folder / FOLDERS[kind] / f["name"]
             if (target.exists() or (target.with_name(target.name + ".disabled")).exists()) and (source, key) not in installed_ids:
                 info["conflict"] = f"Файл {f['name']} уже добавлен вручную или из другого источника."
+    except ManualDownloadOnly as e:
+        info["manualDownload"] = True
+        info["error"] = str(e)
     except Problem as e:
         info["error"] = str(e)
     return info

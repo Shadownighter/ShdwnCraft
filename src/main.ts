@@ -729,6 +729,21 @@ async function processQueue() {
 }
 
 async function execute(cmd: string, a: any): Promise<any> {
+  if (cmd === "openUrl") {
+    const u = new URL(String(a || ""));
+    ensure(
+      u.protocol === "https:" &&
+        [
+          "modrinth.com",
+          "www.curseforge.com",
+          "curseforge.com",
+          "github.com",
+        ].includes(u.hostname),
+      "Недопустимый адрес ссылки",
+    );
+    await shell.openExternal(u.toString());
+    return;
+  }
   if (cmd === "state") return snapshot();
   if (cmd === "updateStatus") {
     const channel = setupUpdaterFeed();

@@ -1407,11 +1407,17 @@ async function act(code: string) {
         <h2>${esc(info.title || item.name)}</h2>
         <p>${esc(info.desc || item.desc)}</p>
         <div class="row">
-          ${info.compatible ? '<span class="tag tag-ok">Совместим со сборкой</span>' : '<span class="tag tag-warn">Несовместим</span>'}
+          ${
+            info.manualDownload
+              ? '<span class="tag tag-warn">Только через браузер</span>'
+              : info.compatible
+                ? '<span class="tag tag-ok">Совместим со сборкой</span>'
+                : '<span class="tag tag-warn">Несовместим</span>'
+          }
           ${info.versionNumber ? `<span class="tag">${esc(info.versionNumber)}</span>` : ""}
           ${info.fileName ? `<span class="tag">${esc(info.fileName)}</span>` : ""}
         </div>
-        ${info.error ? `<small class="danger">${esc(info.error)}</small>` : ""}
+        ${info.error ? `<small class="${info.manualDownload ? "" : "danger"}">${esc(info.error)}</small>` : ""}
         ${info.conflict ? `<small class="danger">${esc(info.conflict)}</small>` : ""}
         ${
           info.deps?.length
@@ -1420,12 +1426,18 @@ async function act(code: string) {
         }
         <div class="split">
           ${btn("cancel", "Закрыть")}
-          ${info.compatible ? btn("enqueue:" + arg, "Установить", "Download", "primary") : ""}
+          <div class="row">
+            ${info.url ? btn("openSite:" + info.url, "Открыть на сайте", "Compass") : ""}
+            ${info.compatible ? btn("enqueue:" + arg, "Установить", "Download", "primary") : ""}
+          </div>
         </div>
       </div>`;
       modal.showModal();
       return;
     }
+    case "openSite":
+      await call("openUrl", arg);
+      return;
     case "enqueue": {
       const item = results[Number(arg)];
       const src = item.source || filter.source;
