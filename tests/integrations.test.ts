@@ -1,0 +1,52 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { configure, checked, environmentFor } from "../src/integrations";
+test("Проверка канала и формата приложения", () => {
+  for (const invalid of [
+    "repo",
+    "org/../repo",
+    "https://example.org/repo",
+    "org/repo?test",
+  ])
+    assert.throws(() => checked("SHD_RELEASES", invalid));
+  assert.equal(checked("SHD_RELEASES", " MyTeam/My-repo "), "MyTeam/My-repo");
+  assert.throws(() => checked("SHD_MSA_ID", "incorrect"));
+  assert.throws(() => checked("SHD_CF_KEY", "a\rb"));
+});
+test("Обновление только заполненных полей и защита каждого значения", () => {
+  const old = { SHD_CF_KEY: "existing" };
+  assert.deepEqual(
+    configure(
+      old,
+      { SHD_CF_KEY: "", SHD_ELY_ID: "example" },
+      (v) => "protected:" + v,
+    ),
+    { SHD_CF_KEY: "existing", SHD_ELY_ID: "protected:example" },
+  );
+  assert.throws(() =>
+    configure(old, { SHD_CF_KEY: "fixture", SHD_RELEASES: "bad" }, (v) => v),
+  );
+  assert.deepEqual(old, { SHD_CF_KEY: "existing" });
+});
+test("Рабочий процесс получает только нужные параметры", () => {
+  const env = {
+    shd_ely_secret: "fixture",
+    Path: "test",
+    SHD_CF_KEY: "fixture",
+    SHD_RELEASES: "none",
+  };
+  const run = (cmd: string, kind = "") =>
+    environmentFor(cmd, kind, (k) => k, env);
+  assert.deepEqual(run("play", "Локальный"), { Path: "test" });
+  assert.deepEqual(run("auth", "Microsoft"), {
+    Path: "test",
+    SHD_MSA_ID: "SHD_MSA_ID",
+  });
+  assert.deepEqual(run("install"), { Path: "test", SHD_CF_KEY: "SHD_CF_KEY" });
+  assert.deepEqual(run("export"), { Path: "test" });
+  assert.deepEqual(run("auth", "Ely.by"), {
+    Path: "test",
+    SHD_ELY_ID: "SHD_ELY_ID",
+    SHD_ELY_SECRET: "SHD_ELY_SECRET",
+  });
+});

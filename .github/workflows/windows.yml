@@ -1,0 +1,42 @@
+name: ShdwnCraft Windows verification
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: npm ci
+      - run: python runtime.py
+      - run: npx tsx --test tests/settings.test.ts tests/integrations.test.ts
+      - run: python tests/check.py
+      - run: python tests/providers.py
+      - shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          "${env:ProgramFiles(x86)}\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - run: npm run win
+      - run: npm run smoke
+      - shell: pwsh
+        run: |
+          $env:SHD_TEST_APP = (Resolve-Path ./release/win-unpacked/resources/app.asar).Path
+          npm run smoke
+      - shell: pwsh
+        run: ./tests/windows.ps1 -Setup (Get-Item ./ShdwnCraft-Setup-*.exe).FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShdwnCraft-Windows-x64
+          if-no-files-found: error
+          path: |
+            ShdwnCraft-Setup-*.exe
+            latest.yml

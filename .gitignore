@@ -1,0 +1,12 @@
+node_modules
+runtime
+out
+dist
+release
+__pycache__
+*.pyc
+.env*
+ShdwnCraft-Setup-*.exe
+uninstall-files.nsh
+
+/latest.yml
