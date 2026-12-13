@@ -10,12 +10,15 @@ export function renderAccounts(): string {
     <div class="stack">
       <div class="split">
         <small>Активный профиль</small>
-        <span class="tag">Всего: ${st.users.length}</span>
+        <div class="row" style="gap:6px">
+          <span class="tag">Всего: ${st.users.length}</span>
+          ${st.users.length ? Button({ cmd: "refreshSkins", ico: "RefreshCw", variant: "icon", title: "Обновить скины профилей" }) : ""}
+        </div>
       </div>
       ${
         active
           ? `<div class="row" style="gap:14px">
-              ${AvatarHead(active.name, 52)}
+              ${AvatarHead(active, 52)}
               <div class="stack" style="gap:4px">
                 <h2>${esc(active.name)}</h2>
                 <span class="tag is-accent">${esc(active.kind)}</span>
@@ -75,7 +78,7 @@ export function renderAccounts(): string {
             .map((u, i) => {
               const boundPacks = st.packs.filter((p) => p.accountId === u.id).length;
               return `<div class="item-row stagger-item" style="--i:${i}">
-                ${AvatarHead(u.name, 36)}
+                ${AvatarHead(u, 36)}
                 <div class="grow">
                   <strong>${esc(u.name)}</strong><br>
                   <small>${esc(u.kind)}${boundPacks ? ` · закреплён за сборками: ${boundPacks}` : ""}</small>

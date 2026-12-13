@@ -32,4 +32,6 @@ contextBridge.exposeInMainWorld("shd", {
   onConsoleLine: (
     fn: (entry: { time: string; level: string; text: string }) => void,
   ) => ipcRenderer.on("console-line", (_, entry) => fn(entry)),
+  onSkinsUpdated: (fn: () => void) =>
+    ipcRenderer.on("skins-updated", () => fn()),
 });

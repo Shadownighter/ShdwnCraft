@@ -1,5 +1,6 @@
 import { SkinViewer, WalkingAnimation } from "skinview3d";
-import { Button, Card, Dropdown, esc } from "../components";
+import { Button, Card, Dropdown } from "../components";
+import { currentUser } from "../store";
 
 let skinBaseData: ImageData | undefined;
 let skinOverlayData: ImageData | undefined;
@@ -8,6 +9,8 @@ let redoStack: { base: ImageData; over: ImageData }[] = [];
 let toolMode: "brush" | "erase" | "fill" | "dropper" = "brush";
 let activeLayer: "base" | "overlay" = "base";
 let viewer: SkinViewer | undefined;
+let userEdited = false;
+let lastLoadedSkinSig = "";
 
 export function disposeSkinViewer(): void {
   viewer?.dispose();
@@ -59,9 +62,10 @@ export function renderSkins(): string {
         <div class="stack" style="gap:6px">
           <small>Шаблоны</small>
           <div class="row" style="gap:6px">
+            ${Button({ cmd: "skinPreset:steve", label: "Стив", variant: "ghost" })}
+            ${currentUser()?.skinUrl ? Button({ cmd: "skinPreset:profile", label: "Мой скин", variant: "ghost" }) : ""}
             ${Button({ cmd: "skinPreset:shadow", label: "Обсидиан", variant: "ghost" })}
             ${Button({ cmd: "skinPreset:ranger", label: "Рейнджер", variant: "ghost" })}
-            ${Button({ cmd: "skinPreset:classic", label: "Классик", variant: "ghost" })}
           </div>
         </div>
       </div>
@@ -113,11 +117,54 @@ export function renderSkins(): string {
   </div>`;
 }
 
+function drawStevePreset(
+  baseCtx: CanvasRenderingContext2D,
+  overCtx: CanvasRenderingContext2D,
+) {
+  baseCtx.clearRect(0, 0, 64, 64);
+  overCtx.clearRect(0, 0, 64, 64);
+  const rect = (x: number, y: number, w: number, h: number, c: string) => {
+    baseCtx.fillStyle = c;
+    baseCtx.fillRect(x, y, w, h);
+  };
+  // Голова Steve (волосы, кожа, глаза, нос, бородка)
+  rect(0, 0, 32, 16, "#2f2116");
+  rect(8, 10, 8, 6, "#b88a68");
+  rect(8, 10, 1, 1, "#2f2116");
+  rect(15, 10, 1, 1, "#2f2116");
+  rect(9, 12, 1, 1, "#ffffff");
+  rect(10, 12, 1, 1, "#49428b");
+  rect(13, 12, 1, 1, "#49428b");
+  rect(14, 12, 1, 1, "#ffffff");
+  rect(11, 13, 2, 1, "#8f5f42");
+  rect(10, 14, 1, 2, "#462f1e");
+  rect(11, 14, 2, 1, "#784f39");
+  rect(13, 14, 1, 2, "#462f1e");
+  rect(11, 15, 2, 1, "#462f1e");
+  // Тело (бирюзовая футболка + вырез кожи)
+  rect(16, 16, 24, 16, "#00a8a8");
+  rect(22, 20, 4, 2, "#b88a68");
+  // Руки (рукава + предплечья/кисти)
+  rect(40, 16, 16, 16, "#b88a68");
+  rect(40, 16, 16, 6, "#00a8a8");
+  rect(32, 48, 16, 16, "#b88a68");
+  rect(32, 48, 16, 6, "#00a8a8");
+  // Ноги (синие джинсы + серые ботинки)
+  rect(0, 16, 16, 16, "#3c44aa");
+  rect(0, 30, 16, 2, "#525252");
+  rect(16, 48, 16, 16, "#3c44aa");
+  rect(16, 62, 16, 2, "#525252");
+}
+
 function drawPreset(
   baseCtx: CanvasRenderingContext2D,
   overCtx: CanvasRenderingContext2D,
-  preset: "shadow" | "ranger" | "classic",
+  preset: "steve" | "shadow" | "ranger" | "classic",
 ) {
+  if (preset === "steve") {
+    drawStevePreset(baseCtx, overCtx);
+    return;
+  }
   baseCtx.clearRect(0, 0, 64, 64);
   overCtx.clearRect(0, 0, 64, 64);
   const palettes = {
@@ -145,7 +192,36 @@ function drawPreset(
   }
 }
 
-export function mountSkinStudio(onError: (msg: string) => void): void {
+function applySkinImage(
+  img: HTMLImageElement,
+  baseCtx: CanvasRenderingContext2D,
+  overCtx: CanvasRenderingContext2D,
+) {
+  baseCtx.clearRect(0, 0, 64, 64);
+  overCtx.clearRect(0, 0, 64, 64);
+  if (img.naturalHeight === 32) {
+    baseCtx.drawImage(img, 0, 0, 64, 32);
+    return;
+  }
+  baseCtx.drawImage(img, 0, 0, 64, 64);
+  // Переносим зоны внешнего слоя (шляпа, куртка, накладки) на overCtx
+  const overlayRegions: [number, number, number, number][] = [
+    [32, 0, 32, 16],
+    [0, 32, 56, 16],
+    [0, 48, 16, 16],
+    [48, 48, 16, 16],
+  ];
+  for (const [rx, ry, rw, rh] of overlayRegions) {
+    overCtx.drawImage(baseCtx.canvas, rx, ry, rw, rh, rx, ry, rw, rh);
+    baseCtx.clearRect(rx, ry, rw, rh);
+  }
+}
+
+export function mountSkinStudio(
+  onError: (msg: string) => void,
+  profileSkinUrl = "",
+  profileId = "",
+): void {
   const c = document.querySelector<HTMLCanvasElement>("#paint")!;
   const ctx = c.getContext("2d", { willReadFrequently: true })!;
   const baseCanvas = document.createElement("canvas");
@@ -164,11 +240,15 @@ export function mountSkinStudio(onError: (msg: string) => void): void {
   toolMode = "brush";
   activeLayer = "base";
 
-  if (skinBaseData && skinOverlayData) {
+  const skinSig = `${profileId}|${profileSkinUrl}`;
+  const shouldAutoLoadProfile = !userEdited && skinSig !== lastLoadedSkinSig;
+
+  if (skinBaseData && skinOverlayData && !shouldAutoLoadProfile) {
     baseCtx.putImageData(skinBaseData, 0, 0);
     overCtx.putImageData(skinOverlayData, 0, 0);
   } else {
-    drawPreset(baseCtx, overCtx, "shadow");
+    drawPreset(baseCtx, overCtx, "steve");
+    lastLoadedSkinSig = skinSig;
   }
 
   function composeView() {
@@ -218,7 +298,23 @@ export function mountSkinStudio(onError: (msg: string) => void): void {
     viewer?.loadSkin(mergeCanvas, { model: slim ? "slim" : "default" });
   }
 
+  function loadUrlIntoStudio(url: string) {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      if (img.naturalWidth < 64) return;
+      applySkinImage(img, baseCtx, overCtx);
+      sync();
+    };
+    img.src = url;
+  }
+
+  if (shouldAutoLoadProfile && profileSkinUrl) {
+    loadUrlIntoStudio(profileSkinUrl);
+  }
+
   function push() {
+    userEdited = true;
     history.push({
       base: baseCtx.getImageData(0, 0, 64, 64),
       over: overCtx.getImageData(0, 0, 64, 64),
@@ -414,11 +510,16 @@ export function mountSkinStudio(onError: (msg: string) => void): void {
       btn.onclick = (e) => {
         e.stopPropagation();
         push();
-        const kind = btn.dataset.cmd!.split(":")[1] as
-          | "shadow"
-          | "ranger"
-          | "classic";
-        drawPreset(baseCtx, overCtx, kind);
+        const kind = btn.dataset.cmd!.split(":")[1];
+        if (kind === "profile" && profileSkinUrl) {
+          loadUrlIntoStudio(profileSkinUrl);
+          return;
+        }
+        drawPreset(
+          baseCtx,
+          overCtx,
+          kind as "steve" | "shadow" | "ranger" | "classic",
+        );
         sync();
       };
     });

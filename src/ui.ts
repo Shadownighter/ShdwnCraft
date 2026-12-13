@@ -175,7 +175,7 @@ function renderTitlebar() {
         ${dlLabel ? `<span>${esc(dlLabel)}</span>` : ""}
       </button>
       <button type="button" data-cmd="toggleAccountPopover" class="tb-user" title="Быстрое переключение аккаунта">
-        ${u ? AvatarHead(u.name, 20) : `<span class="tb-avatar">?</span>`}
+        ${u ? AvatarHead(u, 20) : `<span class="tb-avatar">?</span>`}
         <span>${esc(u ? u.name : "Войти")}</span>
         ${icon("ChevronDown", 12)}
       </button>
@@ -300,7 +300,7 @@ function renderAccountPopover() {
     ? st.users
         .map(
           (u) => `<button type="button" data-cmd="switchAccount:${esc(u.id)}" class="ctx-item">
-            ${AvatarHead(u.name, 26)}
+            ${AvatarHead(u, 26)}
             <div class="grow" style="min-width:0">
               <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(u.name)}</div>
               <small>${esc(u.kind)}</small>
@@ -580,7 +580,10 @@ async function render() {
       document.querySelector(".home-hero-bg.is-prev")?.remove();
     }, 520);
   }
-  if (store.page === "Shirt") mountSkinStudio((m) => notify(m, "error"));
+  if (store.page === "Shirt") {
+    const u = currentUser();
+    mountSkinStudio((m) => notify(m, "error"), u?.skinUrl, u?.id);
+  }
   if (store.lightboxIndex >= 0) renderLightbox();
 
   splash.classList.add("hide");
@@ -1418,6 +1421,10 @@ api.onConsoleLine?.((entry: ConsoleEntry) => {
   }
   if (store.consoleOpen) renderConsoleDrawer();
   else renderSidebar();
+});
+
+api.onSkinsUpdated?.(() => {
+  if (!store.working) void run(render);
 });
 
 // Автоскрытие сломанных внешних иконок на фоллбэк без inline onerror (строгий CSP)

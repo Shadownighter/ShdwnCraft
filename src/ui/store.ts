@@ -51,8 +51,9 @@ export type StorageInfo = {
   packs: { id: string; name: string; bytes: number }[];
 };
 
-export type AppState = Omit<State, "packs"> & {
+export type AppState = Omit<State, "packs" | "users"> & {
   packs: (Pack & { recommended: number; modCount?: number })[];
+  users: (State["users"][number] & { skinUrl?: string; headUrl?: string })[];
   mb: number;
   version: string;
   ms: boolean;

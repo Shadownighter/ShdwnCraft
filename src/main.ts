@@ -43,11 +43,17 @@ import {
 } from "./settings";
 import { analyzeCrash, sanitizeReport, type CrashReport } from "./diagnostics";
 import { DiscordPresence } from "./discord";
+import { extractSkinHeadPng, fetchSkinPng, skinCacheKey } from "./skins";
 
 protocol.registerSchemesAsPrivileged([
   {
     scheme: "shd-local",
-    privileges: { standard: true, secure: true, supportFetchAPI: false },
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: false,
+      corsEnabled: true,
+    },
   },
 ]);
 
@@ -55,6 +61,7 @@ const root = app.getPath("userData"),
   instances = join(root, "instances"),
   backgrounds = join(root, "backgrounds"),
   covers = join(root, "covers"),
+  skinsDir = join(root, "skins"),
   data = join(root, "library.json"),
   assets = app.isPackaged
     ? process.resourcesPath
@@ -362,10 +369,87 @@ function listScreenshots(filterPackId = "") {
   return out.sort((a, b) => b.mtime.localeCompare(a.mtime));
 }
 
+function userSkinUrls(user: User): { skinUrl?: string; headUrl?: string } {
+  const key = skinCacheKey(user);
+  const fullPath = join(skinsDir, `${key}.png`);
+  const headPath = join(skinsDir, `${key}-head.png`);
+  const out: { skinUrl?: string; headUrl?: string } = {};
+  try {
+    if (fs.existsSync(fullPath)) {
+      const m = Math.floor(fs.statSync(fullPath).mtimeMs);
+      out.skinUrl = `shd-local://skin/${key}.png?v=${m}`;
+    }
+    if (fs.existsSync(headPath)) {
+      const m = Math.floor(fs.statSync(headPath).mtimeMs);
+      out.headUrl = `shd-local://skin/${key}-head.png?v=${m}`;
+    }
+  } catch {
+    // ignore stat error
+  }
+  return out;
+}
+
+async function refreshUserSkin(user: User, force = false): Promise<boolean> {
+  fs.mkdirSync(skinsDir, { recursive: true });
+  const key = skinCacheKey(user);
+  const fullPath = join(skinsDir, `${key}.png`);
+  const headPath = join(skinsDir, `${key}-head.png`);
+  if (!force && fs.existsSync(headPath)) {
+    try {
+      const ageMs = Date.now() - fs.statSync(headPath).mtimeMs;
+      if (ageMs < 30 * 60 * 1000) return false;
+    } catch {
+      // continue refresh
+    }
+  }
+  const png = await fetchSkinPng(user);
+  if (!png) {
+    if (force) {
+      let removed = false;
+      for (const f of [fullPath, headPath]) {
+        if (fs.existsSync(f)) {
+          fs.rmSync(f, { force: true });
+          removed = true;
+        }
+      }
+      return removed;
+    }
+    return false;
+  }
+  const headPng = extractSkinHeadPng(png, nativeImage);
+  const prev = fs.existsSync(fullPath) ? fs.readFileSync(fullPath) : null;
+  const changed = !prev || !prev.equals(png) || !fs.existsSync(headPath);
+  const tmpFull = fullPath + ".tmp";
+  fs.writeFileSync(tmpFull, png);
+  fs.renameSync(tmpFull, fullPath);
+  if (headPng) {
+    const tmpHead = headPath + ".tmp";
+    fs.writeFileSync(tmpHead, headPng);
+    fs.renameSync(tmpHead, headPath);
+  }
+  return changed;
+}
+
+async function refreshAllSkins(force = false) {
+  if (!db?.users?.length) return;
+  let anyChanged = false;
+  for (const u of [...db.users]) {
+    try {
+      if (await refreshUserSkin(u, force)) anyChanged = true;
+    } catch {
+      // ignore per-user skin errors
+    }
+  }
+  if (anyChanged && win && !win.isDestroyed()) {
+    win.webContents.send("skins-updated");
+  }
+}
+
 function snapshot() {
   const { vault, ...state } = db;
   return {
     ...state,
+    users: db.users.map((u) => ({ ...u, ...userSkinUrls(u) })),
     version: app.getVersion(),
     releases: configured("SHD_RELEASES") || !!process.env.SHD_UPDATE_TEST_URL,
     mb,
@@ -1313,6 +1397,9 @@ async function execute(cmd: string, a: any): Promise<any> {
     if (a.discordRpc !== undefined) {
       db.discordRpc = !!a.discordRpc;
       syncDiscordPresence();
+      if (process.env.SHD_TEST_NO_TRAY !== "1") {
+        setTimeout(() => void refreshAllSkins(false), 600);
+      }
     }
     save();
     return "Сохранено";
@@ -1485,7 +1572,19 @@ async function execute(cmd: string, a: any): Promise<any> {
     db.users = db.users.filter((x) => x.id !== user.id).concat(user);
     db.active = user.id;
     save();
+    if (process.env.SHD_TEST_NO_TRAY !== "1") {
+      void refreshUserSkin(user, true).then((changed) => {
+        if (changed && win && !win.isDestroyed()) {
+          win.webContents.send("skins-updated");
+        }
+      });
+    }
     return "Выбран профиль " + user.name;
+  }
+
+  if (cmd === "refreshSkins") {
+    await refreshAllSkins(true);
+    return "Скины профилей обновлены";
   }
 
   if (cmd === "account" || cmd === "forget") {
@@ -1498,8 +1597,14 @@ async function execute(cmd: string, a: any): Promise<any> {
         ))
       )
         return;
+      const oldUser = db.users.find((x) => x.id === a);
       db.users = db.users.filter((x) => x.id !== a);
       delete db.vault[a];
+      if (oldUser) {
+        const key = skinCacheKey(oldUser);
+        fs.rmSync(join(skinsDir, `${key}.png`), { force: true });
+        fs.rmSync(join(skinsDir, `${key}-head.png`), { force: true });
+      }
       for (const pk of db.packs) {
         if (pk.accountId === a) pk.accountId = "";
       }
@@ -2078,21 +2183,37 @@ else {
       fs.mkdirSync(instances, { recursive: true });
       fs.mkdirSync(backgrounds, { recursive: true });
       fs.mkdirSync(covers, { recursive: true });
+      fs.mkdirSync(skinsDir, { recursive: true });
 
-      protocol.handle("shd-local", (request) => {
+      protocol.handle("shd-local", async (request) => {
         try {
           const u = new URL(request.url);
-          if (u.host === "bg" || u.host === "cover") {
+          if (u.host === "bg" || u.host === "cover" || u.host === "skin") {
             const name = decodeURIComponent(u.pathname.replace(/^\/+/, ""));
             if (!/^[a-zA-Z0-9._-]{1,80}$/.test(name) || name.includes("..")) {
               return new Response("Forbidden", { status: 403 });
             }
-            const dir = u.host === "bg" ? backgrounds : covers;
+            const dir =
+              u.host === "bg"
+                ? backgrounds
+                : u.host === "cover"
+                  ? covers
+                  : skinsDir;
             const target = join(dir, name);
             if (!fs.existsSync(target)) {
               return new Response("Not found", { status: 404 });
             }
-            return net.fetch(pathToFileURL(target).toString());
+            const r = await net.fetch(pathToFileURL(target).toString());
+            if (u.host === "skin") {
+              return new Response(r.body, {
+                status: r.status,
+                headers: {
+                  "Content-Type": "image/png",
+                  "Access-Control-Allow-Origin": "*",
+                },
+              });
+            }
+            return r;
           }
           if (u.host === "shot") {
             const parts = u.pathname.replace(/^\/+/, "").split("/");
@@ -2143,6 +2264,9 @@ else {
             : {},
       };
       syncDiscordPresence();
+      if (process.env.SHD_TEST_NO_TRAY !== "1") {
+        setTimeout(() => void refreshAllSkins(false), 600);
+      }
 
       session.defaultSession.setPermissionRequestHandler((_w, _p, cb) =>
         cb(false),

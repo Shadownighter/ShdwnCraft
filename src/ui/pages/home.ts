@@ -127,7 +127,7 @@ export function renderHome(): string {
     ${
       u
         ? `<div class="row" style="gap:14px">
-            ${AvatarHead(u.name, 44)}
+            ${AvatarHead(u, 44)}
             <div class="grow" style="min-width:0">
               <strong style="font-size:16px">${esc(u.name)}</strong><br>
               <small>${
