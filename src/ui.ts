@@ -125,6 +125,7 @@ const titlebar = $("#titlebar"),
   content = $("#content"),
   modal = $<HTMLDialogElement>("dialog"),
   popover = $("#popover-layer"),
+  downloadDock = $("#download-dock"),
   accountPopover = $("#account-popover"),
   consoleDrawer = $("#console-drawer"),
   lightboxLayer = $("#lightbox-layer"),
@@ -155,12 +156,17 @@ function renderTitlebar() {
   const activeCount = store.queue.filter((x) =>
     ["pending", "running"].includes(x.status),
   ).length;
-  const hasProgress = !!store.lastProgress.text || activeCount > 0;
-  const dlLabel = store.lastProgress.percent
-    ? `${Math.round(store.lastProgress.percent)}%`
-    : activeCount
-      ? `${activeCount}`
-      : "";
+  const isDownloading =
+    (!!store.lastProgress.text && store.lastProgress.stage !== "playing") ||
+    activeCount > 0;
+  const dlLabel =
+    typeof store.lastProgress.percent === "number" && isDownloading
+      ? `Загрузка ${Math.round(store.lastProgress.percent)}%`
+      : activeCount > 0
+        ? `Загрузки (${activeCount})`
+        : isDownloading
+          ? "Загрузка…"
+          : "";
 
   titlebar.innerHTML = `
     <div class="tb-left">
@@ -170,7 +176,7 @@ function renderTitlebar() {
       <button type="button" data-cmd="openCmd" class="tb-search-hint" title="Быстрый поиск">
         ${icon("Search", 13)}<span>Поиск…</span><kbd>Ctrl+K</kbd>
       </button>
-      <button type="button" data-cmd="togglePopover" class="tb-dl ${hasProgress ? "is-active" : ""}" title="Загрузки">
+      <button type="button" data-cmd="togglePopover" class="tb-dl ${isDownloading ? "is-active" : ""}" title="Загрузки">
         ${icon("Download", 14)}
         ${dlLabel ? `<span>${esc(dlLabel)}</span>` : ""}
       </button>
@@ -188,22 +194,69 @@ function renderTitlebar() {
   `;
 }
 
+function renderDownloadDock() {
+  const p = store.lastProgress;
+  const runningItem = store.queue.find((x) => x.status === "running");
+  const pendingCount = store.queue.filter((x) => x.status === "pending").length;
+  const hasActiveText = !!p.text && p.stage !== "playing";
+  const show = hasActiveText || !!runningItem || pendingCount > 0;
+  downloadDock.hidden = !show;
+  document.body.classList.toggle("dl-dock-open", show);
+  if (!show) {
+    downloadDock.replaceChildren();
+    return;
+  }
+
+  const pct =
+    typeof p.percent === "number"
+      ? Math.max(0, Math.min(100, Math.round(p.percent)))
+      : null;
+  const title =
+    p.text ||
+    (runningItem ? `Загрузка · ${runningItem.name}` : "Подготовка загрузки…");
+  const meta = [
+    p.speed ? `${fmtBytes(p.speed)}/с` : "",
+    typeof p.eta === "number" && p.eta > 0 ? `~${fmtDuration(p.eta)}` : "",
+    p.total && !p.speed ? `${p.current || 0} / ${p.total}` : "",
+    pendingCount > 0 ? `В очереди: ${pendingCount}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  downloadDock.innerHTML = `
+    <div class="dl-dock-head">
+      <div class="dl-dock-title" title="${esc(title)}">
+        <span class="dl-pulse" aria-hidden="true">${icon("Download", 15)}</span>
+        <strong>${esc(title)}</strong>
+      </div>
+      <span class="dl-dock-pct">${pct !== null ? `${pct}%` : "…"}</span>
+    </div>
+    <div class="bar ${pct === null ? "indeterminate" : ""}">
+      <span style="width:${pct ?? 40}%"></span>
+    </div>
+    <div class="dl-dock-foot">
+      <small class="dl-dock-meta">${esc(meta || "Выполнение операции…")}</small>
+      <div class="row" style="gap:6px;flex-shrink:0">
+        ${pendingCount > 0 || store.queue.length ? Button({ cmd: "togglePopover", label: "Очередь", variant: "ghost", extraClass: "dl-queue-btn" }) : ""}
+        ${Button({ cmd: "cancelOp", label: "Отменить", ico: "X", variant: "danger", extraClass: "dl-cancel-btn" })}
+      </div>
+    </div>
+  `;
+}
+
 function renderPopover() {
-  const activeQueue = store.queue.filter((x) =>
-    ["pending", "running", "error"].includes(x.status),
-  );
-  const hasText = !!store.lastProgress.text;
-  const show = store.popoverOpen && (hasText || activeQueue.length > 0);
+  const show = store.popoverOpen;
   popover.hidden = !show;
   if (!show) {
     popover.replaceChildren();
     return;
   }
   const p = store.lastProgress;
+  const hasText = !!p.text && p.stage !== "playing";
   const pct =
     typeof p.percent === "number" ? Math.max(0, Math.min(100, p.percent)) : null;
   const meta = [
-    pct !== null ? `${pct}%` : "",
+    pct !== null ? `${Math.round(pct)}%` : "",
     p.speed ? `${fmtBytes(p.speed)}/с` : "",
     typeof p.eta === "number" && p.eta > 0 ? `~${fmtDuration(p.eta)}` : "",
     p.total && !p.speed ? `${p.current || 0} / ${p.total}` : "",
@@ -212,32 +265,53 @@ function renderPopover() {
     .join(" · ");
 
   const cancellable =
-    p.stage !== "playing" &&
-    (hasText ||
-      store.queue.some((x) => x.status === "running" || x.status === "pending"));
+    hasText ||
+    store.queue.some((x) => x.status === "running" || x.status === "pending");
+  const hasClearable = store.queue.some((x) => x.status !== "running");
+
+  const statusText = (q: QueueItem) =>
+    q.status === "running"
+      ? "Загрузка…"
+      : q.status === "pending"
+        ? "В очереди"
+        : q.status === "done"
+          ? "Готово"
+          : "Ошибка";
 
   popover.innerHTML = `
-    <div class="split">
-      <strong style="font-size:13px">${esc(p.text || "Очередь загрузок")}</strong>
-      <div class="row" style="gap:4px">
-        ${cancellable ? Button({ cmd: "cancelOp", label: "Отмена", variant: "ghost" }) : ""}
-        ${!hasText && activeQueue.length ? Button({ cmd: "clearQueue", label: "Очистить", variant: "ghost" }) : ""}
+    <div class="dl-pop-head">
+      <strong class="dl-pop-title" title="${esc(hasText ? p.text : "Загрузки")}">${esc(hasText ? p.text : "Загрузки")}</strong>
+      <div class="row" style="gap:4px;flex-shrink:0">
+        ${cancellable ? Button({ cmd: "cancelOp", label: "Отменить всё", ico: "X", variant: "danger", extraClass: "dl-cancel-btn" }) : ""}
+        ${hasClearable ? Button({ cmd: "clearQueue", label: "Очистить", variant: "ghost", extraClass: "dl-queue-btn" }) : ""}
       </div>
     </div>
-    ${hasText ? `<div class="bar ${pct === null ? "indeterminate" : ""}"><span style="width:${pct ?? 40}%"></span></div>` : ""}
-    ${meta ? `<small>${esc(meta)}</small>` : ""}
     ${
-      activeQueue.length
-        ? `<div class="item-list" style="max-height:160px;overflow:auto">${activeQueue
+      hasText
+        ? `<div class="bar ${pct === null ? "indeterminate" : ""}"><span style="width:${pct ?? 40}%"></span></div>`
+        : ""
+    }
+    ${hasText && meta ? `<small>${esc(meta)}</small>` : ""}
+    ${
+      store.queue.length
+        ? `<div class="item-list" style="max-height:220px;overflow:auto">${store.queue
             .map(
-              (q) => `<div class="item-row" style="padding:6px 8px">
-                <span class="grow" style="font-size:12.5px">${esc(q.name)}</span>
-                <small>${q.status === "running" ? "Загрузка…" : q.status === "pending" ? "В очереди" : "Ошибка"}</small>
+              (q) => `<div class="item-row dl-queue-row">
+                <div class="grow" style="min-width:0">
+                  <div style="font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(q.name)}</div>
+                  <small class="${q.status === "error" ? "danger" : ""}">${esc(q.status === "error" && q.error ? q.error : statusText(q))}</small>
+                </div>
                 ${q.status === "error" ? Button({ cmd: `retryQueue:${q.id}`, ico: "RefreshCw", variant: "icon", title: "Повторить" }) : ""}
+                ${Button({ cmd: `removeQueueItem:${q.id}`, ico: "X", variant: "icon", title: q.status === "running" ? "Отменить загрузку" : "Убрать из очереди" })}
               </div>`,
             )
             .join("")}</div>`
-        : ""
+        : !hasText
+          ? `<div class="dl-empty">
+              <strong>Активных загрузок нет</strong>
+              <small>Здесь отображаются скачивание Minecraft, Java, сборок и модов с возможностью отмены.</small>
+            </div>`
+          : ""
     }
   `;
 }
@@ -321,6 +395,7 @@ function renderAccountPopover() {
 
 function renderConsoleDrawer() {
   consoleDrawer.hidden = !store.consoleOpen;
+  document.body.classList.toggle("console-open", store.consoleOpen);
   if (!store.consoleOpen) {
     consoleDrawer.replaceChildren();
     return;
@@ -560,6 +635,7 @@ async function render() {
   renderTitlebar();
   renderSidebar();
   renderPopover();
+  renderDownloadDock();
   renderAccountPopover();
   renderConsoleDrawer();
 
@@ -612,6 +688,7 @@ async function run(fn: () => Promise<void>) {
     renderTitlebar();
     renderSidebar();
     renderPopover();
+    renderDownloadDock();
   }
 }
 
@@ -1370,18 +1447,26 @@ api.progress((payload: ProgressPayload | string) => {
   store.lastProgress = typeof payload === "string" ? { text: payload } : payload;
   renderTitlebar();
   renderPopover();
+  renderDownloadDock();
   const playBtn = document.querySelector<HTMLElement>(".home-hero .play-btn");
-  if (playBtn && store.page === "House" && store.lastProgress.text) {
+  if (playBtn && store.page === "House") {
+    const bar = playBtn.querySelector<HTMLElement>(".play-btn-bar");
+    if (!store.lastProgress.text) {
+      bar?.remove();
+      return;
+    }
     const span = playBtn.querySelector("span");
     if (span) span.textContent = store.lastProgress.text;
-    let bar = playBtn.querySelector<HTMLElement>(".play-btn-bar");
     if (typeof store.lastProgress.percent === "number") {
-      if (!bar) {
-        bar = document.createElement("span");
-        bar.className = "play-btn-bar";
-        playBtn.appendChild(bar);
-      }
-      bar.style.width = `${store.lastProgress.percent}%`;
+      const targetBar =
+        bar ||
+        (() => {
+          const el = document.createElement("span");
+          el.className = "play-btn-bar";
+          playBtn.appendChild(el);
+          return el;
+        })();
+      targetBar.style.width = `${store.lastProgress.percent}%`;
     }
   }
 });
@@ -1390,6 +1475,7 @@ api.queue((itemsList: QueueItem[]) => {
   store.queue = itemsList || [];
   renderTitlebar();
   renderPopover();
+  renderDownloadDock();
   if (
     store.queue.length &&
     store.queue.every((x) => x.status === "done" || x.status === "error")
@@ -1487,9 +1573,32 @@ document.addEventListener("click", (e) => {
   const cArg = cRest.join(":");
 
   if (cmdId === "cancelOp") {
-    void api.cancel();
     if (authWaiting && modal.open) modal.close();
-    notify("Отмена операции…", "info");
+    notify("Отмена загрузки…", "info");
+    void api.cancel().then(() => {
+      if (!store.queue.some((x) => x.status === "running")) {
+        store.lastProgress = { text: "" };
+      }
+      renderTitlebar();
+      renderPopover();
+      renderDownloadDock();
+    });
+    return;
+  }
+  if (cName === "removeQueueItem") {
+    void call("removeQueueItem", cArg).then((m) => {
+      if (m) notify(String(m), "info");
+    });
+    return;
+  }
+  if (cmdId === "clearQueue") {
+    void call("clearQueue").then(() => renderPopover());
+    return;
+  }
+  if (cName === "retryQueue") {
+    void call("retryQueue", cArg).then((m) => {
+      if (m) notify(String(m), "success");
+    });
     return;
   }
   if (cmdId === "togglePopover") {

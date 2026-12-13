@@ -950,6 +950,7 @@ async function installUpdateCmd() {
 async function processQueue() {
   if (queueRunning) return;
   queueRunning = true;
+  cancelled = false;
   try {
     while (true) {
       const next = downloadQueue.find((x) => x.status === "pending");
@@ -989,7 +990,11 @@ async function processQueue() {
         next.status = "done";
       } catch (err) {
         next.status = "error";
-        next.error = err instanceof Error ? err.message : "Ошибка загрузки";
+        next.error = cancelled
+          ? "Загрузка отменена"
+          : err instanceof Error
+            ? err.message
+            : "Ошибка загрузки";
       }
       emitQueue();
       if (cancelled) break;
@@ -1199,10 +1204,23 @@ async function execute(cmd: string, a: any): Promise<any> {
     return "Повторная попытка запущена";
   }
 
+  if (cmd === "removeQueueItem") {
+    const item = downloadQueue.find((x) => x.id === a);
+    if (!item) return;
+    if (item.status === "running") {
+      cancelled = true;
+      killActiveChild();
+      return "Загрузка отменена";
+    }
+    downloadQueue = downloadQueue.filter((x) => x.id !== a);
+    emitQueue();
+    return "Убрано из очереди";
+  }
+
   if (cmd === "clearQueue") {
     downloadQueue = downloadQueue.filter((x) => x.status === "running");
     emitQueue();
-    return;
+    return "Список загрузок очищен";
   }
 
   if (cmd === "manualFile") {
@@ -2401,8 +2419,10 @@ else {
         cancelled = true;
         downloadQueue = downloadQueue.filter((x) => x.status === "running");
         emitQueue();
+        const hadChild = !!activeChild;
         killActiveChild();
-        return { value: "Отмена операции…" };
+        if (!hadChild) progress({ text: "" });
+        return { value: "Загрузка отменена" };
       });
 
       ipcMain.handle("shd", async (e, cmd, a) => {
@@ -2412,18 +2432,26 @@ else {
         ) {
           return { error: "Недопустимый источник" };
         }
+        const allowDuringBusy = [
+          "removeQueueItem",
+          "clearQueue",
+          "retryQueue",
+          "consoleBuffer",
+          "clearConsole",
+        ].includes(cmd);
         const allowDuringQueue = [
           "state",
           "enqueue",
           "retryQueue",
           "clearQueue",
+          "removeQueueItem",
           "toggleFavoriteProject",
           "toggleFavoritePack",
         ].includes(cmd);
-        if (busy || (queueRunning && !allowDuringQueue)) {
+        if ((busy && !allowDuringBusy) || (queueRunning && !allowDuringQueue)) {
           return { error: "Дождитесь окончания операции" };
         }
-        if (allowDuringQueue && cmd !== "state") {
+        if (allowDuringBusy || (allowDuringQueue && cmd !== "state")) {
           try {
             return { value: await execute(cmd, a) };
           } catch (err) {

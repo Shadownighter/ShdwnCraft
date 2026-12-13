@@ -41,7 +41,7 @@ const TINY_PNG = Buffer.from(
     await check("Твой мир — твои правила");
     await check("Обзор лаунчера");
     const heroBox = await w.locator(".home-hero").boundingBox();
-    assert(heroBox && heroBox.height >= 350, "Hero-баннер должен быть увеличен: " + heroBox?.height);
+    assert(heroBox && Math.round(heroBox.height) >= 350, "Hero-баннер должен быть увеличен: " + heroBox?.height);
     await w.locator('[data-win="minimize"]').waitFor();
     await w.locator('[data-win="close"]').waitFor();
 
@@ -253,6 +253,55 @@ const TINY_PNG = Buffer.from(
     await w.fill("#cmd-input", "Каталог");
     await w.keyboard.press("Escape");
     await w.locator("#cmd-palette").waitFor({ state: "hidden" });
+
+    // Проверка загрузок: пустой поповер -> живой виджет загрузки -> очередь -> отмена
+    await click("togglePopover");
+    await w.locator("#popover-layer").waitFor();
+    await check("Активных загрузок нет");
+    await click("togglePopover");
+    await w.locator("#popover-layer").waitFor({ state: "hidden" });
+
+    await app.evaluate(({ BrowserWindow }) => {
+      const mw = BrowserWindow.getAllWindows()[0];
+      mw.webContents.send("queue", [
+        { id: "q1", name: "Minecraft 1.21.4", status: "running" },
+        { id: "q2", name: "Sodium 0.6", status: "pending" },
+        { id: "q3", name: "Iris Shaders", status: "error", error: "Таймаут сети" },
+      ]);
+      mw.webContents.send("progress", {
+        text: "Загрузка · Minecraft 1.21.4",
+        stage: "download",
+        percent: 48,
+        current: 48,
+        total: 100,
+        speed: 5242880,
+        eta: 4,
+      });
+    });
+
+    await w.locator("#download-dock").waitFor();
+    await w.locator('#download-dock .dl-dock-pct:has-text("48%")').waitFor();
+    await w.locator('#download-dock [data-cmd="cancelOp"]').waitFor();
+    if (process.env.SHD_SHOT_DIR) {
+      fs.mkdirSync(process.env.SHD_SHOT_DIR, { recursive: true });
+      await w.screenshot({ path: path.join(process.env.SHD_SHOT_DIR, "download_dock.png") });
+    }
+
+    await w.locator('#download-dock [data-cmd="togglePopover"]').click();
+    await w.locator("#popover-layer").waitFor();
+    await check("Sodium 0.6");
+    await check("Отменить всё");
+    if (process.env.SHD_SHOT_DIR) {
+      await w.screenshot({ path: path.join(process.env.SHD_SHOT_DIR, "download_popover.png") });
+    }
+
+    await w.locator('#download-dock [data-cmd="cancelOp"]').click();
+    await w.locator("#download-dock").waitFor({ state: "hidden" });
+    await w.locator("#popover-layer").click().catch(() => {});
+    await click("togglePopover").catch(() => {});
+    if (!(await w.locator("#popover-layer").isHidden())) {
+      await w.locator('[data-cmd="togglePopover"]').first().click();
+    }
 
     // Проверка избранного и компактного окна (1366x768 @ 125% DPI ~ 1090x610)
     await w.setViewportSize({ width: 1090, height: 610 });

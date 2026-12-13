@@ -350,8 +350,19 @@ body.tray-mode {
 
 .tb-dl.is-active {
   color: var(--b);
-  border-color: color-mix(in srgb, var(--b) 40%, transparent);
+  border-color: color-mix(in srgb, var(--b) 45%, transparent);
   background: var(--tint-b);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.tb-dl:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+}
+
+.tb-dl.is-active:hover {
+  background: color-mix(in srgb, var(--b) 20%, transparent);
 }
 
 .tb-user {
@@ -1631,24 +1642,155 @@ small {
   cursor: pointer;
 }
 
-/* Поповер загрузок и оверлеи */
+/* Поповер загрузок и живой виджет загрузки */
 #popover-layer {
   position: fixed;
   top: 48px;
   right: 14px;
-  z-index: 40;
-  width: min(370px, calc(100vw - 28px));
-  background: #121523;
+  z-index: 60;
+  width: min(410px, calc(100vw - 28px));
+  background: rgba(13, 16, 28, 0.96);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
   padding: 14px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--glass-rim), 0 22px 60px rgba(0, 0, 0, 0.72);
   display: flex;
   flex-direction: column;
   gap: 10px;
+  animation: popIn 0.2s var(--ease-spring);
+}
+
+.dl-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dl-pop-title {
+  font-size: 13.5px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#download-dock {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 44;
+  width: min(396px, calc(100vw - 36px));
+  background: rgba(13, 16, 28, 0.95);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 14px 16px;
+  box-shadow: var(--glass-rim), 0 22px 64px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: drawerUp 0.22s var(--ease-spring);
+}
+
+body.console-open #download-dock {
+  bottom: 326px;
+}
+
+.dl-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dl-dock-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13.5px;
+}
+
+.dl-dock-title strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dl-pulse {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--tint-b);
+  color: var(--b);
+  flex-shrink: 0;
+  animation: pulse 1.6s infinite;
+}
+
+.dl-dock-pct {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border-radius: 99px;
+  background: var(--tint);
+  border: 1px solid color-mix(in srgb, var(--a) 35%, transparent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.dl-dock-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dl-dock-meta {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dl-cancel-btn,
+.dl-queue-btn {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.dl-queue-row {
+  padding: 7px 9px;
+}
+
+.dl-queue-row .ui-btn.is-icon {
+  min-width: 28px;
+  width: 28px;
+  min-height: 28px;
+  border-radius: 8px;
+}
+
+.dl-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 6px 4px;
+}
+
+.dl-empty strong {
+  font-size: 13px;
 }
 
 #popover-layer[hidden],
+#download-dock[hidden],
 #account-popover[hidden],
 #console-drawer[hidden],
 #lightbox-layer[hidden],
@@ -1940,6 +2082,19 @@ dialog::backdrop {
   gap: 8px;
   max-width: min(360px, calc(100vw - 36px));
   pointer-events: none;
+  transition: bottom 0.2s var(--ease-spring);
+}
+
+body.dl-dock-open #toasts {
+  bottom: 152px;
+}
+
+body.console-open #toasts {
+  bottom: 326px;
+}
+
+body.console-open.dl-dock-open #toasts {
+  bottom: 460px;
 }
 
 .ui-toast {
@@ -2018,6 +2173,8 @@ body.busy #sidebar {
 }
 
 .low-spec .ui-card,
+.low-spec #popover-layer,
+.low-spec #download-dock,
 .low-spec #account-popover,
 .low-spec #console-drawer,
 .low-spec #lightbox-layer,
