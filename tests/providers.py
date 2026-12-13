@@ -53,6 +53,21 @@ class Integrations(unittest.TestCase):
             result = engine.oauth("Ely.by", "fixture")
             self.assertEqual(result["id"], "12345678")
             self.assertEqual(result["refresh"], "fixture")
+        # Публичный настольный клиент Ely.by без client_secret
+        with patch.dict(
+            engine.os.environ, {"SHD_ELY_ID": "shdwncraft"}, clear=False
+        ), patch.object(engine.requests, "post") as refresh, patch.object(
+            engine.requests, "get"
+        ) as who:
+            engine.os.environ.pop("SHD_ELY_SECRET", None)
+            refresh.return_value.json.return_value = {"access_token": "fixture"}
+            who.return_value.json.return_value = {
+                "username": "DemoPublic",
+                "uuid": "abcd-1234",
+            }
+            result = engine.oauth("Ely.by", "fixture")
+            self.assertEqual(result["id"], "abcd1234")
+            self.assertNotIn("client_secret", refresh.call_args.kwargs["data"])
 
     def test_cf_file(self):
         with patch.object(

@@ -1625,7 +1625,7 @@ async function act(code: string) {
         `<input type="${secret ? "password" : "text"}" id="${name}" placeholder="Не менять" autocomplete="off" spellcheck="false" maxlength="2048">`;
       modal.innerHTML = `<div class="stack"><h2>Подключения</h2><small>Для личных регистраций. Пустое поле сохраняет текущее значение. Пароль аккаунта вводить здесь не нужно. Адрес возврата OAuth: http://localhost:38643/</small>
       ${field("Microsoft · ID приложения (Client ID)", blank("SHD_MSA_ID"))}
-      <div class="row">${field("Ely.by · ID клиента", blank("SHD_ELY_ID"))}${field("Ely.by · секрет клиента", blank("SHD_ELY_SECRET", true))}</div>
+      <div class="row">${field("Ely.by · ID клиента", blank("SHD_ELY_ID"))}${field("Ely.by · секрет (только для веб-клиента)", blank("SHD_ELY_SECRET", true))}</div>
       ${field("CurseForge · ключ API", blank("SHD_CF_KEY", true))}
       ${field("GitHub Releases · владелец/репозиторий", blank("SHD_RELEASES"))}
       <small id="error" class="danger"></small><div class="split">${btn("clearProviders", "Сбросить", undefined, "danger")}${btn("cancel", "Отмена")}${btn("providers", "Сохранить", "Save", "primary")}</div></div>`;

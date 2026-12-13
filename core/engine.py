@@ -1,5 +1,5 @@
 """ShdwnCraft game worker. One request per process; progress via JSON lines."""
-import json, sys, os, re, subprocess, time, uuid, hashlib, secrets, contextlib, shlex
+import json, sys, os, re, subprocess, time, uuid, hashlib, secrets, contextlib, shlex, base64
 from pathlib import Path
 from urllib.parse import urlencode, urlparse, parse_qs
 import minecraft_launcher_lib as mc
@@ -121,12 +121,13 @@ def oauth(kind, refresh=""):
     client = os.getenv("SHD_MSA_ID" if ms else "SHD_ELY_ID")
     secret = os.getenv("SHD_ELY_SECRET")
     need(
-        client and (ms or secret),
+        client and (ms or True),
         "Для входа через "
         + kind
         + " нужна регистрация приложения. См. Настройки → Подключения.",
     )
     redirect = "http://localhost:38643/"
+    ely_verifier = ""
     if not refresh:
         state = secrets.token_urlsafe(32)
         code = []
@@ -157,15 +158,25 @@ def oauth(kind, refresh=""):
         if ms:
             url, _, verifier = msa.get_secure_login_data(client, redirect, state)
         else:
-            url = "https://account.ely.by/oauth2/v1?" + urlencode(
-                dict(
-                    client_id=client,
-                    redirect_uri=redirect,
-                    scope="account_info offline_access",
-                    response_type="code",
-                    state=state,
-                )
+            ely_params = dict(
+                client_id=client,
+                redirect_uri=redirect,
+                scope="account_info offline_access",
+                response_type="code",
+                state=state,
             )
+            if not secret:
+                ely_verifier = secrets.token_urlsafe(48)
+                challenge = (
+                    base64.urlsafe_b64encode(
+                        hashlib.sha256(ely_verifier.encode()).digest()
+                    )
+                    .rstrip(b"=")
+                    .decode()
+                )
+                ely_params["code_challenge"] = challenge
+                ely_params["code_challenge_method"] = "S256"
+            url = "https://account.ely.by/oauth2/v1?" + urlencode(ely_params)
         with HTTPServer(("127.0.0.1", 38643), Callback) as server:
             server.timeout = 1
             end = time.monotonic() + 180
@@ -222,7 +233,9 @@ def oauth(kind, refresh=""):
             token=profile["access_token"],
             xuid=identity.get("xid", ""),
         )
-    args = dict(client_id=client, client_secret=secret)
+    args = dict(client_id=client)
+    if secret:
+        args["client_secret"] = secret
     if refresh:
         args.update(
             grant_type="refresh_token",
@@ -233,6 +246,8 @@ def oauth(kind, refresh=""):
         args.update(
             grant_type="authorization_code", code=code[0], redirect_uri=redirect
         )
+        if ely_verifier:
+            args["code_verifier"] = ely_verifier
     r = requests.post(
         "https://account.ely.by/api/oauth2/v1/token", data=args, timeout=25
     )

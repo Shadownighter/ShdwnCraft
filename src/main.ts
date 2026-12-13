@@ -229,7 +229,7 @@ function snapshot() {
     playing,
     cf: configured("SHD_CF_KEY"),
     ms: configured("SHD_MSA_ID"),
-    ely: configured("SHD_ELY_ID") && configured("SHD_ELY_SECRET"),
+    ely: configured("SHD_ELY_ID"),
     updateState,
     lastCrash,
   };
