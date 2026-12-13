@@ -5,6 +5,10 @@ export const loaders = [
   "neoforge",
   "quilt",
 ] as const;
+
+export const themes = ["night", "lagoon", "graphite", "obsidian"] as const;
+export type ThemeId = (typeof themes)[number];
+
 export type Pack = {
   id: string;
   name: string;
@@ -14,12 +18,33 @@ export type Pack = {
   icon: string;
   ram: number;
   java: string;
+  favorite?: boolean;
+  lastPlayed?: string;
+  playTime?: number;
+  jvmArgs?: string;
+  windowWidth?: number;
+  windowHeight?: number;
 };
+
 export type User = {
   id: string;
   name: string;
   kind: "Microsoft" | "Ely.by" | "Локальный";
 };
+
+export type LaunchRecord = {
+  id: string;
+  packId: string;
+  packName: string;
+  mc: string;
+  loader: string;
+  user: string;
+  startedAt: string;
+  durationSec: number;
+  exitCode: number;
+  summary?: string;
+};
+
 export type State = {
   packs: Pack[];
   users: User[];
@@ -27,7 +52,15 @@ export type State = {
   active: string;
   color: string;
   motion: boolean;
+  theme?: ThemeId;
+  lowSpec?: boolean;
+  background?: string;
+  bgOpacity?: number;
+  backupLimit?: number;
+  favoriteProjects?: string[];
+  history?: LaunchRecord[];
 };
+
 export const defaults: State = {
   packs: [],
   users: [],
@@ -35,14 +68,40 @@ export const defaults: State = {
   active: "",
   color: "#ae8bff",
   motion: true,
+  theme: "night",
+  lowSpec: false,
+  background: "",
+  bgOpacity: 0.28,
+  backupLimit: 10,
+  favoriteProjects: [],
+  history: [],
 };
-export const symbol = ["◇", "❖", "⚡", "☾", "✧", "♜", "☀", "❄"];
+
+export const symbol = [
+  "◇",
+  "❖",
+  "⚡",
+  "☾",
+  "✧",
+  "♜",
+  "☀",
+  "❄",
+  "★",
+  "◈",
+  "▲",
+  "✦",
+];
+
 export const goodId = (v: string) =>
   typeof v === "string" &&
   /^[a-zA-Z0-9][a-zA-Z0-9+_.-]{0,90}$/.test(v) &&
   !v.endsWith(".") &&
   !v.includes("..");
-export function validate(p: Pack) {
+
+export function validate(p: Pack): Pack {
+  const w = p.windowWidth ?? 0;
+  const h = p.windowHeight ?? 0;
+  const jvm = p.jvmArgs ?? "";
   if (
     !p.name.trim() ||
     p.name.length > 60 ||
@@ -51,19 +110,83 @@ export function validate(p: Pack) {
     (p.build && !goodId(p.build)) ||
     !symbol.includes(p.icon) ||
     !Number.isInteger(p.ram) ||
-    (p.ram !== 0 && (p.ram < 1024 || p.ram > 65536))
-  )
-    throw Error("Проверьте название, версию, загрузчик и объём памяти.");
+    (p.ram !== 0 && (p.ram < 1024 || p.ram > 65536)) ||
+    typeof jvm !== "string" ||
+    jvm.length > 500 ||
+    /[\x00-\x1f\x7f]/.test(jvm) ||
+    !Number.isInteger(w) ||
+    (w !== 0 && (w < 640 || w > 7680)) ||
+    !Number.isInteger(h) ||
+    (h !== 0 && (h < 480 || h > 4320))
+  ) {
+    throw Error("Проверьте название, версию, загрузчик и параметры запуска.");
+  }
   return p;
 }
-export function memory(mods: number, total: number, loader: string) {
+
+export function memory(mods: number, total: number, loader: string): number {
   const desired =
     mods > 100 ? 8192 : mods > 40 ? 6144 : loader === "vanilla" ? 3072 : 4096;
   return Math.max(1024, Math.min(desired, Math.floor(total / 2048) * 1024));
 }
-export function localName(raw: string) {
+
+export function localName(raw: string): string {
   const name = raw.trim();
   if (!/^[A-Za-z0-9_]{3,16}$/.test(name))
     throw Error("Ник: 3–16 латинских букв, цифр или _");
   return name;
+}
+
+export function normalizeState(raw: Record<string, unknown>): State {
+  const theme = themes.includes(raw.theme as ThemeId)
+    ? (raw.theme as ThemeId)
+    : "night";
+  const color =
+    typeof raw.color === "string" && /^#[\da-f]{6}$/i.test(raw.color)
+      ? raw.color
+      : defaults.color;
+  const bgOpacity =
+    typeof raw.bgOpacity === "number" &&
+    Number.isFinite(raw.bgOpacity) &&
+    raw.bgOpacity >= 0.08 &&
+    raw.bgOpacity <= 0.7
+      ? raw.bgOpacity
+      : defaults.bgOpacity;
+  const backupLimit =
+    typeof raw.backupLimit === "number" &&
+    Number.isInteger(raw.backupLimit) &&
+    raw.backupLimit >= 0 &&
+    raw.backupLimit <= 100
+      ? raw.backupLimit
+      : defaults.backupLimit;
+  const packs = Array.isArray(raw.packs)
+    ? raw.packs.map((p: Pack) => ({
+        ...p,
+        favorite: !!p.favorite,
+        playTime:
+          typeof p.playTime === "number" && p.playTime >= 0 ? p.playTime : 0,
+      }))
+    : [];
+  const users = Array.isArray(raw.users) ? (raw.users as User[]) : [];
+  const favoriteProjects = Array.isArray(raw.favoriteProjects)
+    ? raw.favoriteProjects.filter((x): x is string => typeof x === "string")
+    : [];
+  const history = Array.isArray(raw.history)
+    ? (raw.history.slice(0, 50) as LaunchRecord[])
+    : [];
+  return {
+    packs,
+    users,
+    current: typeof raw.current === "string" ? raw.current : "",
+    active: typeof raw.active === "string" ? raw.active : "",
+    color,
+    motion: raw.motion === undefined ? true : !!raw.motion,
+    theme,
+    lowSpec: !!raw.lowSpec,
+    background: typeof raw.background === "string" ? raw.background : "",
+    bgOpacity,
+    backupLimit,
+    favoriteProjects,
+    history,
+  };
 }

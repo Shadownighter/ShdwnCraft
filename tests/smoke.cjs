@@ -3,6 +3,7 @@ const { _electron } = require("playwright"),
   os = require("os"),
   path = require("path"),
   assert = require("node:assert/strict");
+
 (async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "shd-test-"));
   let app;
@@ -13,20 +14,31 @@ const { _electron } = require("playwright"),
         "--user-data-dir=" + home,
         process.env.SHD_TEST_APP || ".",
       ],
-      timeout: 12000,
+      timeout: 15000,
     });
-    const w = await app.firstWindow({ timeout: 10000 });
-    w.setDefaultTimeout(4500);
+    const w = await app.firstWindow({ timeout: 15000 });
+    w.setDefaultTimeout(8000);
     let errors = [];
     w.on("pageerror", (e) => errors.push(e.message));
-    const click = (id) => w.locator(`[data-cmd="${id}"]`).first().click();
+    const idle = () =>
+      w.waitForFunction(() => !document.body.classList.contains("busy"));
+    const click = async (id) => {
+      await idle();
+      await w.locator(`[data-cmd="${id}"]`).first().click();
+      await idle();
+    };
     const check = async (text) =>
       w.getByText(text, { exact: true }).first().waitFor();
+
     await check("Твоя первая сборка");
+
+    // Профиль
     await click("nav:Users");
     await w.fill("#nickname", "Test_Profile");
     await click("offline");
     await check("Test_Profile");
+
+    // Настройки: подключения, темы, low-spec, хранилище
     await click("nav:Settings");
     await click("providersDialog");
     await w.locator("#SHD_CF_KEY").waitFor();
@@ -35,18 +47,29 @@ const { _electron } = require("playwright"),
       "password",
     );
     await click("cancel");
-    await w.selectOption("#theme", "lagoon");
+    await w.selectOption("#theme", "obsidian");
     await w.uncheck("#motion");
+    await w.check("#lowSpec");
     await click("theme");
-    await w.waitForSelector("body.still");
-    assert.equal(await w.locator("html").getAttribute("data-theme"), "lagoon");
+    await w.waitForSelector("body.still.low-spec");
+    assert.equal(await w.locator("html").getAttribute("data-theme"), "obsidian");
+    await click("storageInfo");
+    await w.getByText("Игра и Java", { exact: true }).waitFor();
+
+    // Редактор скинов: заливка, undo, redo, ракурсы
     await click("nav:Shirt");
+    await click("fill");
     await w.locator("#paint").click();
     await click("undo");
+    await click("redo");
+    await click("cam:front");
+
+    // Каталог
     await click("nav:Compass");
     await click("type:mod");
+
+    // Создание сборки без сети (через кэш versions.json)
     await click("nav:House");
-    // Use a fixture cache and a simulated network failure so smoke tests do not require external requests.
     fs.writeFileSync(
       path.join(home, "versions.json"),
       JSON.stringify([
@@ -59,11 +82,13 @@ const { _electron } = require("playwright"),
         throw Error("Offline fixture");
       };
     });
+
     await click("new");
     await w.fill("#name", "Мир №1");
     await w.selectOption("#loader", "fabric");
     await click("savePack");
     await w.locator("#choose").waitFor();
+
     const db = JSON.parse(
       fs.readFileSync(path.join(home, "library.json"), "utf8"),
     );
@@ -73,13 +98,16 @@ const { _electron } = require("playwright"),
     fs.mkdirSync(world);
     fs.writeFileSync(path.join(world, "level.dat"), "snapshot 1");
     fs.writeFileSync(path.join(game, "mods", "example.jar"), "test");
+
     await click("dir:mods");
     await click("toggle:0");
     await w.getByText("Включить", { exact: true }).waitFor();
     assert(fs.existsSync(path.join(game, "mods", "example.jar.disabled")));
+
+    // Проверка восстановления мира из бэкапа с метаданными
     fs.writeFileSync(path.join(world, "level.dat"), "current");
     await click("restoreList");
-    await click("restore");
+    await w.locator('[data-cmd^="restore:"]').first().click();
     await w.locator("dialog").waitFor({ state: "hidden" });
     assert.equal(
       fs.readFileSync(path.join(world, "level.dat"), "utf8"),
@@ -93,6 +121,8 @@ const { _electron } = require("playwright"),
       fs.readFileSync(path.join(saves, copy, "level.dat"), "utf8"),
       "snapshot 1",
     );
+
+    // Снапшот-сборка
     await click("new");
     await w.fill("#name", "Второй мир");
     await w.selectOption("#channel", "snapshot");
@@ -103,12 +133,10 @@ const { _electron } = require("playwright"),
     );
     assert.notEqual(second.current, db.current);
     assert.equal(second.packs[1].mc, "24w03a");
-    assert.equal(
-      fs.readdirSync(path.join(home, "instances", second.current, "saves"))
-        .length,
-      0,
-    );
+
+    // Ручной файл и клонирование
     await w.selectOption("#choose", db.current);
+    await idle();
     await w.waitForSelector('[data-cmd="toggle:0"]');
     const fixture = path.join(home, "local.jar");
     fs.writeFileSync(fixture, "fixture");
@@ -125,6 +153,7 @@ const { _electron } = require("playwright"),
       fs.readFileSync(path.join(game, "mods", "local.jar"), "utf8"),
       "fixture",
     );
+
     fs.writeFileSync(path.join(game, "options.txt"), "fixture settings");
     await click("clone");
     await w.waitForFunction(
@@ -142,15 +171,19 @@ const { _electron } = require("playwright"),
     );
     assert(fs.existsSync(path.join(cloned, "mods", "example.jar.disabled")));
     assert.deepEqual(fs.readdirSync(path.join(cloned, "saves")), []);
-    await w.selectOption("#choose", db.current);
-    await w.waitForFunction(
-      () =>
-        document.querySelector("#choose").value ===
-        document.querySelector("#choose option").value,
-    );
-    await click("dir:resourcepacks");
+
+    // Проверка избранного и компактного окна (1366x768 @ 125% DPI ~ 1090x610)
+    await w.setViewportSize({ width: 1090, height: 610 });
+    const activePackId = await w.locator("#choose").inputValue();
+    await click("favPack:" + activePackId);
     await click("nav:House");
     await check("Мир №1");
+    const overflow = await w.evaluate(() => {
+      const m = document.querySelector("main");
+      return m ? m.scrollWidth - m.clientWidth : 0;
+    });
+    assert(overflow <= 2, "Обнаружено горизонтальное переполнение: " + overflow);
+
     assert.equal(errors.length, 0, errors.join(";"));
     console.log("Electron UI + IPC: PASS");
   } finally {

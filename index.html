@@ -4,16 +4,25 @@
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://cdn.modrinth.com https://media.forgecdn.net; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' shd-local: data: blob: https://cdn.modrinth.com https://media.forgecdn.net; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>ShdwnCraft</title>
   </head>
   <body>
+    <div id="bg-layer" aria-hidden="true"></div>
+    <div id="splash" aria-hidden="true">
+      <div class="splash-card">
+        <img src="./mark.png" alt="ShdwnCraft" />
+        <strong>ShdwnCraft</strong>
+        <span>Подготовка рабочего пространства…</span>
+      </div>
+    </div>
     <aside></aside>
     <main></main>
     <dialog></dialog>
-    <div id="notice" role="status"></div>
+    <div id="dock" hidden></div>
+    <div id="toasts" role="status" aria-live="polite"></div>
     <script type="module" src="/src/ui.ts"></script>
   </body>
 </html>

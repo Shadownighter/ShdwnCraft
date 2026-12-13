@@ -18,9 +18,7 @@ jobs:
           python-version: '3.13'
       - run: npm ci
       - run: python runtime.py
-      - run: npx tsx --test tests/settings.test.ts tests/integrations.test.ts
-      - run: python tests/check.py
-      - run: python tests/providers.py
+      - run: npm test
       - shell: pwsh
         run: |
           choco install nsis -y --no-progress
@@ -40,3 +38,4 @@ jobs:
           path: |
             ShdwnCraft-Setup-*.exe
             latest.yml
+            SHA256SUMS

@@ -6,16 +6,21 @@ Unicode true
 !ifndef Source
 !define Source "release\win-unpacked"
 !endif
+!ifndef Version
+!define Version "1.0.0-rc.1"
+!endif
 !define AppKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\ShdwnCraftPersonal"
-Name "ShdwnCraft"
-OutFile "ShdwnCraft-Setup-0.2.0.exe"
+Name "ShdwnCraft ${Version}"
+OutFile "ShdwnCraft-Setup-${Version}.exe"
 InstallDir "$LOCALAPPDATA\Programs\ShdwnCraft"
+InstallDirRegKey HKCU "${AppKey}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor zlib
 SetCompress auto
 !define MUI_ICON "assets\mark.ico"
 !define MUI_UNICON "assets\mark.ico"
 !insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -38,7 +43,8 @@ Section "ShdwnCraft"
   CreateShortcut "$DESKTOP\ShdwnCraft.lnk" "$INSTDIR\ShdwnCraft.exe"
   WriteRegStr HKCU "${AppKey}" "DisplayName" "ShdwnCraft"
   WriteRegStr HKCU "${AppKey}" "DisplayIcon" "$INSTDIR\ShdwnCraft.exe"
-  WriteRegStr HKCU "${AppKey}" "DisplayVersion" "0.2.0"
+  WriteRegStr HKCU "${AppKey}" "DisplayVersion" "${Version}"
+  WriteRegStr HKCU "${AppKey}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${AppKey}" "Publisher" "Shadownighter"
   WriteRegStr HKCU "${AppKey}" "UninstallString" '"$INSTDIR\Uninstall ShdwnCraft.exe"'
   WriteRegDWORD HKCU "${AppKey}" "NoModify" 1

@@ -1,10 +1,10 @@
 {
   "name": "shdwncraft",
-  "version": "0.2.0",
-  "description": "Личная коллекция Minecraft Java",
+  "version": "1.0.0-rc.1",
+  "description": "Персональный лаунчер Minecraft Java Edition",
   "main": "out/main.cjs",
   "scripts": {
-    "test": "tsx --test tests/*.test.ts && python3 tests/check.py && python3 tests/providers.py",
+    "test": "tsx --test tests/*.test.ts && runtime\\python.exe -I -B tests/check.py && runtime\\python.exe -I -B tests/providers.py",
     "build": "tsc --noEmit && vite build --base=./ && esbuild src/main.ts src/preload.ts --bundle --platform=node --packages=external --outdir=out --out-extension:.js=.cjs --format=cjs",
     "start": "npm run build && electron .",
     "win": "npm run build && electron-builder --win --x64 --dir --publish never && node setup.cjs",
@@ -33,6 +33,7 @@
   "private": true,
   "build": {
     "appId": "app.shdwncraft.desktop",
+    "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "release"
     },

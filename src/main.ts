@@ -12,14 +12,16 @@ import {
   shell,
   safeStorage,
   session,
+  protocol,
+  net,
 } from "electron";
 import { autoUpdater } from "electron-updater";
 import { randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
-import { join, basename } from "node:path";
+import { join, basename, extname, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
-import { totalmem } from "node:os";
+import { totalmem, release as osRelease } from "node:os";
 import * as fs from "node:fs";
 import {
   defaults,
@@ -27,27 +29,96 @@ import {
   validate,
   localName,
   memory,
+  normalizeState,
+  themes,
   type Pack,
   type User,
   type State,
+  type ThemeId,
 } from "./settings";
+import { analyzeCrash, sanitizeReport, type CrashReport } from "./diagnostics";
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: "shd-local",
+    privileges: { standard: true, secure: true, supportFetchAPI: false },
+  },
+]);
+
 const root = app.getPath("userData"),
   instances = join(root, "instances"),
+  backgrounds = join(root, "backgrounds"),
   data = join(root, "library.json"),
-  assets = app.isPackaged ? process.resourcesPath : app.getAppPath(),
+  assets = app.isPackaged
+    ? process.resourcesPath
+    : fs.existsSync(join(app.getAppPath(), "runtime", "python.exe"))
+      ? app.getAppPath()
+      : dirname(app.getAppPath()),
   entry = join(__dirname, "../dist/index.html");
+
 let win: BrowserWindow,
   busy = false,
-  playing = false;
+  playing = false,
+  cancelled = false,
+  activeChild: ChildProcess | null = null;
+
 const mb = Math.floor(totalmem() / 1048576);
 const types = ["mods", "resourcepacks", "shaderpacks"];
-type DB = State & { vault: Record<string, string>; theme?: string };
+
+type DB = State & { vault: Record<string, string> };
 let db: DB;
 const connections = join(root, "integrations.dat");
 let config: Settings = {};
+
+export type ProgressPayload = {
+  text: string;
+  stage?: string;
+  current?: number;
+  total?: number;
+  percent?: number;
+  speed?: number;
+  eta?: number;
+};
+
+export type QueueItem = {
+  id: string;
+  name: string;
+  type: "mod" | "modpack" | "resourcepack" | "shader";
+  source: "mr" | "cf";
+  key: string;
+  packId?: string;
+  status: "pending" | "running" | "done" | "error";
+  error?: string;
+};
+
+type UpdateState = {
+  status:
+    | "not-configured"
+    | "offline"
+    | "up-to-date"
+    | "available"
+    | "downloading"
+    | "downloaded"
+    | "error";
+  version?: string;
+  releaseDate?: string;
+  size?: number;
+  sha512Verified?: boolean;
+  message: string;
+};
+
+let downloadQueue: QueueItem[] = [];
+let queueRunning = false;
+let updateState: UpdateState = {
+  status: "not-configured",
+  message: "Канал обновлений не настроен",
+};
+let lastCrash: { pack: Pack; report: CrashReport; time: string } | null = null;
+
 function configured(key: Slot) {
   return !!(config[key] || process.env[key]);
 }
+
 function resolveSlot(key: Slot) {
   const saved = config[key];
   if (!saved) return process.env[key];
@@ -59,6 +130,7 @@ function resolveSlot(key: Slot) {
     );
   }
 }
+
 function storeSettings(next: Settings) {
   atomic(connections, JSON.stringify(next));
   config = next;
@@ -70,23 +142,28 @@ function ensure(
 ): asserts condition {
   if (!condition) throw new Error(msg);
 }
+
 function atomic(path: string, content: string) {
   const tmp = path + "." + randomUUID() + ".tmp";
   fs.writeFileSync(tmp, content, { flag: "wx" });
   fs.renameSync(tmp, path);
 }
+
 function save() {
   atomic(data, JSON.stringify(db, null, 2));
 }
-function pack() {
-  const p = db.packs.find((x) => x.id === db.current);
+
+function pack(id?: string) {
+  const p = db.packs.find((x) => x.id === (id || db.current));
   ensure(p, "Сначала выберите сборку");
   return p;
 }
+
 function folder(p = pack()) {
   ensure(/^[0-9a-f-]{36}$/.test(p.id));
   return join(instances, p.id);
 }
+
 function files(p: Pack, dir: string) {
   ensure(types.includes(dir));
   const base = join(folder(p), dir);
@@ -104,6 +181,7 @@ function files(p: Pack, dir: string) {
         .map((x) => x.name)
     : [];
 }
+
 function ram(p: Pack) {
   return memory(
     files(p, "mods").filter((x) => !x.endsWith(".disabled")).length,
@@ -111,23 +189,64 @@ function ram(p: Pack) {
     p.loader,
   );
 }
+
+function dirSize(dir: string): number {
+  if (!fs.existsSync(dir)) return 0;
+  let total = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (e.isSymbolicLink()) continue;
+      const full = join(cur, e.name);
+      if (e.isDirectory()) stack.push(full);
+      else if (e.isFile()) {
+        try {
+          total += fs.statSync(full).size;
+        } catch {
+          // игнорируем недоступные файлы
+        }
+      }
+    }
+  }
+  return total;
+}
+
 function snapshot() {
   const { vault, ...state } = db;
   return {
     ...state,
     version: app.getVersion(),
-    releases: configured("SHD_RELEASES"),
+    releases: configured("SHD_RELEASES") || !!process.env.SHD_UPDATE_TEST_URL,
     mb,
     packs: db.packs.map((p) => ({ ...p, recommended: ram(p) })),
     playing,
     cf: configured("SHD_CF_KEY"),
     ms: configured("SHD_MSA_ID"),
     ely: configured("SHD_ELY_ID") && configured("SHD_ELY_SECRET"),
+    updateState,
+    lastCrash,
   };
 }
-function progress(text: string) {
-  if (!win.isDestroyed()) win.webContents.send("progress", text);
+
+function progress(payload: string | ProgressPayload) {
+  if (!win || win.isDestroyed()) return;
+  const data: ProgressPayload =
+    typeof payload === "string" ? { text: payload } : payload;
+  win.webContents.send("progress", data);
 }
+
+function emitQueue() {
+  if (!win || win.isDestroyed()) return;
+  win.webContents.send("queue", downloadQueue);
+}
+
 function seal(id: string, refresh: string) {
   ensure(
     safeStorage.isEncryptionAvailable() && refresh,
@@ -136,16 +255,13 @@ function seal(id: string, refresh: string) {
   db.vault[id] = safeStorage.encryptString(refresh).toString("base64");
   save();
 }
-function backup(p: Pack) {
+
+function backup(p: Pack, reason = "Вручную") {
   const src = join(folder(p), "saves");
   if (!fs.existsSync(src) || !fs.readdirSync(src).length) return false;
-  const dir = join(
-    root,
-    "backups",
-    p.id,
-    new Date().toISOString().replace(/:/g, "-"),
-  );
-  progress("Сохраняю копию миров…");
+  const stamp = new Date().toISOString().replace(/:/g, "-");
+  const dir = join(root, "backups", p.id, stamp);
+  progress({ text: "Сохраняю копию миров…", stage: "backup" });
   const staging = dir + ".partial";
   try {
     fs.cpSync(src, staging, {
@@ -154,6 +270,28 @@ function backup(p: Pack) {
       errorOnExist: true,
       filter: (f) => !fs.lstatSync(f).isSymbolicLink(),
     });
+    const worlds = fs
+      .readdirSync(staging, { withFileTypes: true })
+      .filter(
+        (x) =>
+          x.isDirectory() && fs.existsSync(join(staging, x.name, "level.dat")),
+      )
+      .map((x) => x.name);
+    const sizeBytes = dirSize(staging);
+    fs.writeFileSync(
+      join(staging, "backup-meta.json"),
+      JSON.stringify(
+        {
+          createdAt: new Date().toISOString(),
+          reason,
+          worlds,
+          sizeBytes,
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
     fs.renameSync(staging, dir);
   } catch (e) {
     fs.rmSync(staging, { recursive: true, force: true });
@@ -161,12 +299,85 @@ function backup(p: Pack) {
   }
   return true;
 }
+
+function listBackups(p: Pack) {
+  const dir = join(root, "backups", p.id);
+  if (!fs.existsSync(dir)) return [];
+  const entries = fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter(
+      (x) => x.isDirectory() && /^\d{4}-\d{2}-\d{2}T[0-9.-]+Z$/.test(x.name),
+    )
+    .map((x) => {
+      const full = join(dir, x.name);
+      const metaPath = join(full, "backup-meta.json");
+      if (fs.existsSync(metaPath)) {
+        try {
+          const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+          return {
+            id: x.name,
+            createdAt: meta.createdAt || x.name,
+            reason: meta.reason || "Автокопия",
+            worlds: Array.isArray(meta.worlds) ? meta.worlds : [],
+            sizeBytes:
+              typeof meta.sizeBytes === "number"
+                ? meta.sizeBytes
+                : dirSize(full),
+          };
+        } catch {
+          // fallback ниже
+        }
+      }
+      const worlds = fs
+        .readdirSync(full, { withFileTypes: true })
+        .filter(
+          (w) =>
+            w.isDirectory() && fs.existsSync(join(full, w.name, "level.dat")),
+        )
+        .map((w) => w.name);
+      return {
+        id: x.name,
+        createdAt: x.name,
+        reason: "Автокопия",
+        worlds,
+        sizeBytes: dirSize(full),
+      };
+    })
+    .sort((a, b) => b.id.localeCompare(a.id));
+  return entries;
+}
+
+function killActiveChild() {
+  const child = activeChild;
+  if (!child || child.killed) return;
+  try {
+    if (process.platform === "win32" && child.pid) {
+      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+        windowsHide: true,
+      });
+    } else {
+      child.kill("SIGTERM");
+    }
+  } catch {
+    // игнорируем ошибки завершения процесса
+  }
+}
+
+class CrashError extends Error {
+  crashReport: CrashReport;
+  constructor(message: string, report: CrashReport) {
+    super(message);
+    this.crashReport = report;
+  }
+}
+
 function worker(
   cmd: string,
   params: Record<string, unknown>,
   uid = "",
 ): Promise<any> {
   return new Promise((resolve, reject) => {
+    cancelled = false;
     const child = spawn(
       join(assets, "runtime", "python.exe"),
       ["-I", "-B", join(assets, "core", "engine.py")],
@@ -182,14 +393,24 @@ function worker(
         stdio: ["pipe", "pipe", "pipe"],
       },
     );
+    activeChild = child;
     let output: any,
-      problem = "";
-    child.on("error", () =>
-      reject(Error("Модуль игры недоступен. Восстановите установку.")),
-    );
+      problem = "",
+      crashRaw: { exitCode: number; log: string } | null = null;
+    child.on("error", () => {
+      activeChild = null;
+      reject(Error("Модуль игры недоступен. Восстановите установку."));
+    });
     child.stderr.resume();
     child.stdin.on("error", () => {});
-    child.stdin.end(JSON.stringify({ ...params, root, cmd }) + "\n");
+    child.stdin.end(
+      JSON.stringify({
+        ...params,
+        root,
+        cmd,
+        launcherVersion: app.getVersion(),
+      }) + "\n",
+    );
     createInterface({ input: child.stdout }).on("line", (line) => {
       try {
         if (!line.startsWith("{")) return;
@@ -202,11 +423,27 @@ function worker(
           );
           void shell.openExternal(u.toString());
         }
-        if (r.progress) progress(r.progress);
+        if (r.progress) {
+          progress({
+            text: String(r.progress),
+            stage: r.stage,
+            current: typeof r.current === "number" ? r.current : undefined,
+            total: typeof r.total === "number" ? r.total : undefined,
+            percent: typeof r.percent === "number" ? r.percent : undefined,
+            speed: typeof r.speed === "number" ? r.speed : undefined,
+            eta: typeof r.eta === "number" ? r.eta : undefined,
+          });
+        }
         if (r.rotate && uid) seal(uid, r.rotate);
         if (r.playing) {
           playing = true;
-          progress("Игра запущена · для изменения сборок закройте Minecraft");
+          progress({
+            text: "Игра запущена · для изменения сборок закройте Minecraft",
+            stage: "playing",
+          });
+        }
+        if (r.crash) {
+          crashRaw = r.crash;
         }
         if ("result" in r) output = r.result;
         if (r.error) problem = r.error;
@@ -216,12 +453,33 @@ function worker(
     });
     child.on("close", () => {
       playing = false;
+      if (activeChild === child) activeChild = null;
+      if (cancelled) {
+        reject(Error("Операция отменена пользователем"));
+        return;
+      }
+      if (crashRaw && params.pack) {
+        const p = params.pack as Pack;
+        const report = analyzeCrash(crashRaw.log, crashRaw.exitCode, {
+          mc: p.mc,
+          loader: p.loader,
+          ram: p.ram || ram(p),
+        });
+        lastCrash = {
+          pack: p,
+          report,
+          time: new Date().toISOString(),
+        };
+        reject(new CrashError(problem || report.title, report));
+        return;
+      }
       if (problem || output === undefined)
         reject(Error(problem || "Игровой модуль остановился"));
       else resolve(output);
     });
   });
 }
+
 async function versions() {
   const file = join(root, "versions.json");
   try {
@@ -246,6 +504,7 @@ async function versions() {
     return JSON.parse(fs.readFileSync(file, "utf8"));
   }
 }
+
 async function confirm(message: string, detail: string) {
   return (
     (
@@ -260,43 +519,227 @@ async function confirm(message: string, detail: string) {
     ).response === 1
   );
 }
-async function update() {
-  const channel = resolveSlot("SHD_RELEASES");
-  ensure(
-    channel && /^[\w-]+\/[\w-]+$/.test(channel),
-    "Канал GitHub Releases пока не настроен.",
-  );
-  ensure(app.isPackaged, "Проверка доступна в установленной версии");
+
+function setupUpdaterFeed() {
+  const testUrl = process.env.SHD_UPDATE_TEST_URL;
   autoUpdater.autoDownload = false;
   autoUpdater.disableDifferentialDownload = true;
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.logger = null;
+  if (testUrl) {
+    autoUpdater.forceDevUpdateConfig = true;
+    autoUpdater.setFeedURL({
+      provider: "generic",
+      url: testUrl,
+    });
+    return "test-channel";
+  }
+  const channel = resolveSlot("SHD_RELEASES");
+  if (!channel || !/^[\w-]+\/[\w-]+$/.test(channel)) return "";
   autoUpdater.setFeedURL({
     provider: "github",
     owner: channel.split("/")[0],
     repo: channel.split("/")[1],
   });
-  const r = await autoUpdater.checkForUpdates();
-  if (!r?.isUpdateAvailable) return "Установлена актуальная версия";
-  ensure(
-    r.updateInfo.files.every((f) => f.sha512),
-    "Нет SHA-512",
-  );
-  if (await confirm("Скачать " + r.updateInfo.version + "?", channel)) {
-    await autoUpdater.downloadUpdate();
-    if (
-      await confirm(
-        "Установить обновление?",
-        "Контрольная сумма проверена. ShdwnCraft перезапустится.",
-      )
-    ) {
-      busy = false;
-      autoUpdater.quitAndInstall();
+  return channel;
+}
+
+async function checkUpdatesStatus(): Promise<UpdateState> {
+  const channel = setupUpdaterFeed();
+  if (!channel) {
+    updateState = {
+      status: "not-configured",
+      message: "Канал GitHub Releases не настроен. Укажите его в Подключениях.",
+    };
+    return updateState;
+  }
+  if (!app.isPackaged && !process.env.SHD_UPDATE_TEST_URL) {
+    updateState = {
+      status: "not-configured",
+      message: "Проверка обновлений доступна в установленной версии ShdwnCraft.",
+    };
+    return updateState;
+  }
+  try {
+    const r = await autoUpdater.checkForUpdates();
+    if (!r?.isUpdateAvailable) {
+      updateState = {
+        status: "up-to-date",
+        version: app.getVersion(),
+        message: `Установлена актуальная версия (${app.getVersion()})`,
+      };
+      return updateState;
     }
+    const hasSha = r.updateInfo.files.every((f) => !!f.sha512);
+    if (!hasSha) {
+      updateState = {
+        status: "error",
+        message: "В манифесте обновления отсутствует контрольная сумма SHA-512.",
+      };
+      return updateState;
+    }
+    const size = r.updateInfo.files.reduce((acc, f) => acc + (f.size || 0), 0);
+    updateState = {
+      status: "available",
+      version: r.updateInfo.version,
+      releaseDate: r.updateInfo.releaseDate,
+      size,
+      sha512Verified: true,
+      message: `Доступна версия ${r.updateInfo.version} (${channel})`,
+    };
+    return updateState;
+  } catch (err) {
+    const msg = (err instanceof Error ? err.message : String(err))
+      .split(/\r?\n/)[0]
+      .slice(0, 200);
+    const offline =
+      /ERR_NETWORK|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|net::|ECONNREFUSED/i.test(msg);
+    updateState = {
+      status: offline ? "offline" : "error",
+      message: offline
+        ? "Нет подключения к сети для проверки обновлений."
+        : "Не удалось проверить обновления: " + msg,
+    };
+    return updateState;
   }
 }
+
+async function downloadUpdateCmd(): Promise<UpdateState> {
+  const channel = setupUpdaterFeed();
+  ensure(channel, "Канал обновлений не настроен");
+  ensure(
+    updateState.status === "available",
+    "Сначала проверьте наличие новой версии.",
+  );
+  if (
+    !(await confirm(
+      "Скачать обновление " + (updateState.version || "") + "?",
+      "Источник: " + channel + ". После загрузки контрольная сумма SHA-512 будет проверена.",
+    ))
+  ) {
+    return updateState;
+  }
+  updateState = {
+    ...updateState,
+    status: "downloading",
+    message: "Загрузка обновления…",
+  };
+  try {
+    await autoUpdater.downloadUpdate();
+    updateState = {
+      ...updateState,
+      status: "downloaded",
+      sha512Verified: true,
+      message: `Обновление ${updateState.version || ""} загружено и проверено (SHA-512).`,
+    };
+    return updateState;
+  } catch (err) {
+    const msg = (err instanceof Error ? err.message : String(err))
+      .split(/\r?\n/)[0]
+      .slice(0, 200);
+    updateState = {
+      status: "error",
+      message: "Ошибка загрузки или проверки SHA-512: " + msg,
+    };
+    throw Error(updateState.message);
+  }
+}
+
+async function installUpdateCmd() {
+  ensure(
+    updateState.status === "downloaded",
+    "Сначала скачайте обновление.",
+  );
+  if (
+    await confirm(
+      "Установить обновление сейчас?",
+      "Контрольная сумма SHA-512 проверена. ShdwnCraft закроется и запустит установщик.",
+    )
+  ) {
+    busy = false;
+    autoUpdater.quitAndInstall();
+    return "Установка обновления…";
+  }
+  return "Установка отложена";
+}
+
+async function updateLegacy() {
+  const st = await checkUpdatesStatus();
+  if (st.status !== "available") return st.message;
+  const dl = await downloadUpdateCmd();
+  if (dl.status === "downloaded") return installUpdateCmd();
+  return dl.message;
+}
+
+async function processQueue() {
+  if (queueRunning) return;
+  queueRunning = true;
+  try {
+    while (true) {
+      const next = downloadQueue.find((x) => x.status === "pending");
+      if (!next) break;
+      next.status = "running";
+      emitQueue();
+      try {
+        const p = next.packId ? pack(next.packId) : undefined;
+        if (next.type === "mod") {
+          ensure(p);
+          backup(p, "Перед установкой " + next.name);
+        }
+        const newId = randomUUID();
+        const r = await worker("install", {
+          source: next.source,
+          key: next.key,
+          type: next.type,
+          pack: p,
+          newId,
+        });
+        if (next.type === "modpack" && r && typeof r === "object") {
+          const item = validate({
+            id: newId,
+            name: r.name,
+            mc: r.mc,
+            loader: r.loader,
+            build: r.build,
+            ram: 0,
+            java: "",
+            icon: "❖",
+          });
+          db.packs.push(item);
+          db.current = newId;
+          save();
+        }
+        next.status = "done";
+      } catch (err) {
+        next.status = "error";
+        next.error = err instanceof Error ? err.message : "Ошибка загрузки";
+      }
+      emitQueue();
+      if (cancelled) break;
+    }
+  } finally {
+    queueRunning = false;
+    progress({ text: "" });
+  }
+}
+
 async function execute(cmd: string, a: any): Promise<any> {
   if (cmd === "state") return snapshot();
+  if (cmd === "updateStatus") {
+    const channel = setupUpdaterFeed();
+    if (!channel && updateState.status === "not-configured") {
+      return {
+        status: "not-configured",
+        message: "Канал GitHub Releases не настроен. Укажите его в Подключениях.",
+      };
+    }
+    return updateState;
+  }
+  if (cmd === "updateCheck") return checkUpdatesStatus();
+  if (cmd === "updateDownload") return downloadUpdateCmd();
+  if (cmd === "updateInstall") return installUpdateCmd();
+  if (cmd === "update") return updateLegacy();
+
   if (cmd === "providers") {
     ensure(
       safeStorage.isEncryptionAvailable() &&
@@ -319,6 +762,7 @@ async function execute(cmd: string, a: any): Promise<any> {
     storeSettings(next);
     return "Настройки подключений сохранены на этом компьютере";
   }
+
   if (cmd === "clearProviders") {
     if (
       !(await confirm(
@@ -330,6 +774,56 @@ async function execute(cmd: string, a: any): Promise<any> {
     storeSettings({});
     return "Локальные параметры подключений сброшены";
   }
+
+  if (cmd === "enqueue") {
+    ensure(
+      ["mr", "cf"].includes(a?.source) &&
+        ["mod", "modpack", "resourcepack", "shader"].includes(a?.type),
+    );
+    const targetPack = a.type === "modpack" ? undefined : pack(a.packId);
+    if (a.type === "mod") {
+      ensure(
+        targetPack && targetPack.loader !== "vanilla",
+        "Для модов выберите сборку с загрузчиком.",
+      );
+    }
+    if (
+      !(await confirm(
+        "Добавить в очередь загрузки?",
+        `${a.name || a.key}. Моды могут выполнять код на компьютере; устанавливайте только из доверенных источников.`,
+      ))
+    )
+      return;
+    downloadQueue.push({
+      id: randomUUID(),
+      name: String(a.name || a.key).slice(0, 60),
+      type: a.type,
+      source: a.source,
+      key: String(a.key),
+      packId: targetPack?.id,
+      status: "pending",
+    });
+    emitQueue();
+    void processQueue();
+    return "Добавлено в очередь загрузки";
+  }
+
+  if (cmd === "retryQueue") {
+    const failed = downloadQueue.find((x) => x.id === a && x.status === "error");
+    ensure(failed, "Задание не найдено");
+    failed.status = "pending";
+    failed.error = undefined;
+    emitQueue();
+    void processQueue();
+    return "Повторная попытка запущена";
+  }
+
+  if (cmd === "clearQueue") {
+    downloadQueue = downloadQueue.filter((x) => x.status === "running");
+    emitQueue();
+    return;
+  }
+
   if (cmd === "manualFile") {
     const p = pack();
     ensure(types.includes(a));
@@ -369,7 +863,7 @@ async function execute(cmd: string, a: any): Promise<any> {
       ))
     )
       return;
-    if (a === "mods") backup(p);
+    if (a === "mods") backup(p, "Перед добавлением файла мода");
     const written: string[] = [];
     try {
       for (const source of selected.filePaths) {
@@ -383,12 +877,15 @@ async function execute(cmd: string, a: any): Promise<any> {
     }
     return "Добавлено файлов: " + written.length;
   }
+
   if (cmd === "clone") {
     const from = pack(),
-      next = {
+      next: Pack = {
         ...from,
         id: randomUUID(),
         name: from.name.slice(0, 50) + " · копия",
+        playTime: 0,
+        lastPlayed: undefined,
       };
     const target = folder(next);
     fs.mkdirSync(target, { recursive: false });
@@ -419,17 +916,111 @@ async function execute(cmd: string, a: any): Promise<any> {
     save();
     return "Создана копия сборки без миров";
   }
+
+  if (cmd === "deletePack") {
+    const p = pack();
+    if (
+      !(await confirm(
+        "Удалить сборку «" + p.name + "»?",
+        "Папка сборки вместе с мирами и модами будет перемещена в корзину. Резервные копии миров останутся в папке backups.",
+      ))
+    )
+      return;
+    const dir = folder(p);
+    if (fs.existsSync(dir)) {
+      await shell.trashItem(dir);
+    }
+    const marker = join(root, "installs", p.id + ".json");
+    if (fs.existsSync(marker)) fs.rmSync(marker, { force: true });
+    db.packs = db.packs.filter((x) => x.id !== p.id);
+    if (db.current === p.id) db.current = db.packs[0]?.id || "";
+    save();
+    return "Сборка перемещена в корзину";
+  }
+
+  if (cmd === "toggleFavoritePack") {
+    const p = pack(a);
+    p.favorite = !p.favorite;
+    save();
+    return p.favorite ? "Сборка добавлена в избранное" : "Убрано из избранного";
+  }
+
+  if (cmd === "toggleFavoriteProject") {
+    const key = String(a || "");
+    ensure(/^(mr|cf):[a-zA-Z0-9_-]+$/.test(key));
+    const list = db.favoriteProjects || [];
+    if (list.includes(key)) {
+      db.favoriteProjects = list.filter((x) => x !== key);
+    } else {
+      db.favoriteProjects = [key, ...list];
+    }
+    save();
+    return db.favoriteProjects;
+  }
+
   if (cmd === "versions") return versions();
-  if (cmd === "update") return update();
+  if (cmd === "loaderVersions") return worker("loaderVersions", a || {});
+
   if (cmd === "theme") {
     ensure(/^#[\da-f]{6}$/i.test(a.color));
-    ensure(["night", "lagoon", "graphite"].includes(a.theme));
+    ensure(themes.includes(a.theme as ThemeId));
     db.theme = a.theme;
     db.color = a.color;
     db.motion = !!a.motion;
+    db.lowSpec = !!a.lowSpec;
+    if (typeof a.bgOpacity === "number" && Number.isFinite(a.bgOpacity)) {
+      db.bgOpacity = Math.max(0.08, Math.min(0.7, a.bgOpacity));
+    }
+    if (
+      typeof a.backupLimit === "number" &&
+      Number.isInteger(a.backupLimit) &&
+      a.backupLimit >= 0 &&
+      a.backupLimit <= 100
+    ) {
+      db.backupLimit = a.backupLimit;
+    }
     save();
     return;
   }
+
+  if (cmd === "pickBackground") {
+    const r = await dialog.showOpenDialog(win, {
+      properties: ["openFile"],
+      filters: [
+        { name: "Изображения", extensions: ["png", "jpg", "jpeg", "webp"] },
+      ],
+    });
+    if (r.canceled) return;
+    const src = r.filePaths[0];
+    const stat = fs.statSync(src);
+    ensure(
+      stat.isFile() && stat.size <= 10 * 1024 * 1024,
+      "Выберите изображение до 10 МБ",
+    );
+    const ext = extname(src).toLowerCase();
+    ensure([".png", ".jpg", ".jpeg", ".webp"].includes(ext));
+    fs.mkdirSync(backgrounds, { recursive: true });
+    const name = "bg-" + randomUUID().slice(0, 8) + ext;
+    fs.copyFileSync(src, join(backgrounds, name));
+    if (db.background) {
+      const old = join(backgrounds, db.background);
+      if (fs.existsSync(old)) fs.rmSync(old, { force: true });
+    }
+    db.background = name;
+    save();
+    return "Фон обновлён";
+  }
+
+  if (cmd === "clearBackground") {
+    if (db.background) {
+      const old = join(backgrounds, db.background);
+      if (fs.existsSync(old)) fs.rmSync(old, { force: true });
+    }
+    db.background = "";
+    save();
+    return "Фон сброшен";
+  }
+
   if (cmd === "pickJava") {
     const r = await dialog.showOpenDialog(win, {
       properties: ["openFile"],
@@ -440,18 +1031,25 @@ async function execute(cmd: string, a: any): Promise<any> {
     ensure(basename(file).toLowerCase() === "java.exe", "Выберите java.exe");
     return file;
   }
+
   if (cmd === "pack") {
-    const old = a.id ? pack() : null;
+    const old = a.id ? pack(a.id) : null;
     ensure(!old || old.id === a.id);
     const p = validate({
       id: old?.id || randomUUID(),
-      name: a.name.trim(),
-      mc: a.mc,
-      loader: a.loader,
-      build: a.build.trim(),
-      icon: a.icon,
-      ram: Number(a.ram),
-      java: a.java,
+      name: String(a.name || "").trim(),
+      mc: String(a.mc || ""),
+      loader: String(a.loader || "vanilla"),
+      build: String(a.build || "").trim(),
+      icon: String(a.icon || "◇"),
+      ram: Number(a.ram || 0),
+      java: String(a.java || ""),
+      favorite: old?.favorite ?? false,
+      lastPlayed: old?.lastPlayed,
+      playTime: old?.playTime ?? 0,
+      jvmArgs: String(a.jvmArgs || "").trim(),
+      windowWidth: Number(a.windowWidth || 0),
+      windowHeight: Number(a.windowHeight || 0),
     });
     ensure(
       !p.java ||
@@ -471,7 +1069,7 @@ async function execute(cmd: string, a: any): Promise<any> {
         ))
       )
         return;
-      backup(old);
+      backup(old, "Перед сменой версии игры");
     }
     for (const dir of [...types, "saves", "config"])
       fs.mkdirSync(join(folder(p), dir), { recursive: true });
@@ -481,12 +1079,14 @@ async function execute(cmd: string, a: any): Promise<any> {
     save();
     return "Сборка сохранена";
   }
+
   if (cmd === "select") {
     ensure(db.packs.some((x) => x.id === a));
     db.current = a;
     save();
     return;
   }
+
   if (cmd === "offline" || cmd === "auth") {
     let user: User;
     let secret = "";
@@ -506,6 +1106,7 @@ async function execute(cmd: string, a: any): Promise<any> {
     save();
     return "Выбран профиль " + user.name;
   }
+
   if (cmd === "account" || cmd === "forget") {
     ensure(db.users.some((x) => x.id === a));
     if (cmd === "forget") {
@@ -523,6 +1124,7 @@ async function execute(cmd: string, a: any): Promise<any> {
     save();
     return;
   }
+
   if (cmd === "skin") {
     ensure(
       typeof a === "string" &&
@@ -539,47 +1141,69 @@ async function execute(cmd: string, a: any): Promise<any> {
     }
     return;
   }
-  if (cmd === "search" || cmd === "install" || cmd === "import") {
-    const p = db.packs.find((x) => x.id === db.current);
-    const newId = randomUUID();
-    let path = "";
-    if (cmd === "import") {
-      const r = await dialog.showOpenDialog(win, {
-        properties: ["openFile"],
-        filters: [{ name: "Сборка", extensions: ["mrpack", "zip", "shdwn"] }],
-      });
-      if (r.canceled) return;
-      path = r.filePaths[0];
-    } else {
-      ensure(
-        ["mr", "cf"].includes(a.source) &&
-          ["mod", "modpack", "resourcepack", "shader"].includes(a.type),
-      );
-      if (a.type !== "modpack")
-        ensure(p, "Сначала создайте сборку или выберите раздел «Сборки»");
+
+  if (cmd === "storageInfo") {
+    const gameBytes = dirSize(join(root, "game"));
+    const backupsBytes = dirSize(join(root, "backups"));
+    const packs = db.packs.map((x) => ({
+      id: x.id,
+      name: x.name,
+      bytes: dirSize(folder(x)),
+    }));
+    let tempBytes = 0;
+    for (const parent of [instances, join(root, "backups")]) {
+      if (!fs.existsSync(parent)) continue;
+      for (const e of fs.readdirSync(parent, { withFileTypes: true })) {
+        if (
+          e.name.startsWith(".rollback-") ||
+          e.name.endsWith(".partial") ||
+          e.name.endsWith(".tmp")
+        ) {
+          tempBytes += e.isDirectory()
+            ? dirSize(join(parent, e.name))
+            : fs.statSync(join(parent, e.name)).size;
+        }
+      }
     }
-    if (cmd !== "search") {
-      if (
-        !(await confirm(
-          "Установить содержимое?",
-          "Моды могут выполнять код на компьютере. Устанавливайте только из доверенных источников. Для модов будут загружены обязательные зависимости, если они доступны.",
-        ))
-      )
-        return;
-      if (cmd === "install" && a.type === "mod") backup(pack());
+    return { gameBytes, backupsBytes, tempBytes, packs };
+  }
+
+  if (cmd === "cleanCache") {
+    let freedBytes = 0;
+    for (const parent of [instances, join(root, "backups"), root]) {
+      if (!fs.existsSync(parent)) continue;
+      for (const e of fs.readdirSync(parent, { withFileTypes: true })) {
+        const full = join(parent, e.name);
+        if (
+          e.name.startsWith(".rollback-") ||
+          e.name.endsWith(".partial") ||
+          e.name.endsWith(".tmp") ||
+          (parent === root && e.name === "versions.json")
+        ) {
+          const sz = e.isDirectory() ? dirSize(full) : fs.statSync(full).size;
+          fs.rmSync(full, { recursive: true, force: true });
+          freedBytes += sz;
+        }
+      }
     }
-    const r = await worker(cmd, {
-      source: a?.source,
-      key: a?.key,
-      query: a?.query,
-      type: a?.type,
-      page: a?.page,
-      category: a?.category,
-      pack: p,
-      newId,
-      path,
+    return { freedBytes };
+  }
+
+  if (cmd === "inspectImport") {
+    const r = await dialog.showOpenDialog(win, {
+      properties: ["openFile"],
+      filters: [{ name: "Сборка", extensions: ["mrpack", "zip", "shdwn"] }],
     });
-    if (cmd === "search" || typeof r === "string") return r;
+    if (r.canceled) return null;
+    const path = r.filePaths[0];
+    const info = await worker("inspectArchive", { path });
+    return { path, ...info };
+  }
+
+  if (cmd === "confirmImport") {
+    ensure(a?.path && typeof a.path === "string" && fs.existsSync(a.path));
+    const newId = randomUUID();
+    const r = await worker("import", { path: a.path, newId });
     const item = validate({
       id: newId,
       name: r.name,
@@ -599,34 +1223,246 @@ async function execute(cmd: string, a: any): Promise<any> {
       (r.skipped ? " · Пропущено неподдерживаемых файлов: " + r.skipped : "")
     );
   }
+
+  if (
+    cmd === "search" ||
+    cmd === "install" ||
+    cmd === "import" ||
+    cmd === "projectInfo"
+  ) {
+    const p = db.packs.find((x) => x.id === db.current);
+    const newId = randomUUID();
+    let path = "";
+    if (cmd === "import") {
+      const r = await dialog.showOpenDialog(win, {
+        properties: ["openFile"],
+        filters: [{ name: "Сборка", extensions: ["mrpack", "zip", "shdwn"] }],
+      });
+      if (r.canceled) return;
+      path = r.filePaths[0];
+    } else {
+      ensure(
+        ["mr", "cf"].includes(a.source) &&
+          ["mod", "modpack", "resourcepack", "shader"].includes(a.type),
+      );
+      if (a.type !== "modpack" && cmd !== "search")
+        ensure(p, "Сначала создайте сборку или выберите раздел «Сборки»");
+    }
+    if (cmd === "install" || cmd === "import") {
+      if (
+        !(await confirm(
+          "Установить содержимое?",
+          "Моды могут выполнять код на компьютере. Устанавливайте только из доверенных источников. Для модов будут загружены обязательные зависимости, если они доступны.",
+        ))
+      )
+        return;
+      if (cmd === "install" && a.type === "mod")
+        backup(pack(), "Перед установкой мода");
+    }
+    const r = await worker(cmd, {
+      source: a?.source,
+      key: a?.key,
+      query: a?.query,
+      type: a?.type,
+      page: a?.page,
+      category: a?.category,
+      sort: a?.sort,
+      pack: p,
+      newId,
+      path,
+    });
+    if (cmd === "search" || cmd === "projectInfo" || typeof r === "string")
+      return r;
+    const item = validate({
+      id: newId,
+      name: r.name,
+      mc: r.mc,
+      loader: r.loader,
+      build: r.build,
+      ram: 0,
+      java: "",
+      icon: "❖",
+    });
+    db.packs.push(item);
+    db.current = newId;
+    save();
+    return (
+      "Добавлено: " +
+      item.name +
+      (r.skipped ? " · Пропущено неподдерживаемых файлов: " + r.skipped : "")
+    );
+  }
+
+  if (cmd === "exportDiagnostics") {
+    const r = await dialog.showSaveDialog(win, {
+      defaultPath: "ShdwnCraft-diagnostics.txt",
+      filters: [{ name: "Текст", extensions: ["txt"] }],
+    });
+    if (!r.filePath) return;
+    const lines = [
+      `ShdwnCraft Diagnostics Report (${app.getVersion()})`,
+      `OS: ${process.platform} ${process.arch} ${osRelease()}`,
+      `RAM MB: ${mb}`,
+      `Time: ${new Date().toISOString()}`,
+    ];
+    if (lastCrash) {
+      lines.push(
+        `Pack: ${lastCrash.pack.name} (${lastCrash.pack.mc} / ${lastCrash.pack.loader} ${lastCrash.pack.build})`,
+        `Diagnosis: ${lastCrash.report.title}`,
+        `Explanation: ${lastCrash.report.explanation}`,
+        `Conflicts: ${lastCrash.report.conflicts.join(", ") || "none"}`,
+        "--- LOG TAIL ---",
+        lastCrash.report.rawTail,
+      );
+    } else {
+      const p = db.packs.find((x) => x.id === db.current);
+      if (p) {
+        lines.push(`Pack: ${p.name} (${p.mc} / ${p.loader})`);
+        const logFile = join(folder(p), "logs", "latest.log");
+        if (fs.existsSync(logFile)) {
+          lines.push(
+            "--- LATEST.LOG TAIL ---",
+            fs.readFileSync(logFile, "utf8").slice(-16384),
+          );
+        }
+      }
+    }
+    const secrets = db.users.map((u) => u.name);
+    fs.writeFileSync(
+      r.filePath,
+      sanitizeReport(lines.join("\n"), secrets),
+      "utf8",
+    );
+    return "Очищенный отчёт сохранён";
+  }
+
   const p = pack(),
     base = folder(p);
+
   switch (cmd) {
     case "files":
       return files(p, a);
     case "open": {
-      ensure(["", "backups", ...types].includes(a));
+      ensure(["", "backups", "logs", ...types].includes(a));
       const dir = a === "backups" ? join(root, a, p.id) : join(base, a);
       fs.mkdirSync(dir, { recursive: true });
       const e = await shell.openPath(dir);
       ensure(!e, e);
       return;
     }
-    case "restoreList": {
-      const dir = join(root, "backups", p.id);
-      if (!fs.existsSync(dir)) return [];
+    case "optimizationPreset":
+      return worker("optimizationPreset", { pack: p });
+    case "installOptimization": {
+      const keys: string[] = Array.isArray(a) ? a : [];
+      ensure(keys.length > 0, "Выберите хотя бы один мод");
+      if (
+        !(await confirm(
+          "Установить моды оптимизации?",
+          `Будет установлено модов: ${keys.length}. Перед этим сохраним копию миров.`,
+        ))
+      )
+        return;
+      backup(p, "Перед установкой оптимизации");
+      let ok = 0;
+      for (const key of keys) {
+        await worker("install", {
+          source: "mr",
+          key,
+          type: "mod",
+          pack: p,
+          newId: randomUUID(),
+        });
+        ok++;
+      }
+      return `Установлено модов оптимизации: ${ok}`;
+    }
+    case "checkUpdates":
+      return worker("checkUpdates", { pack: p });
+    case "updateMods": {
+      const list = Array.isArray(a) ? a : [];
+      ensure(list.length > 0, "Выберите моды для обновления");
+      if (
+        !(await confirm(
+          "Обновить выбранные моды?",
+          `Количество: ${list.length}. Предыдущая версия модов сохранится для быстрого отката, а миры будут скопированы.`,
+        ))
+      )
+        return;
+      backup(p, "Перед обновлением модов");
+      return worker("updateMods", { pack: p, items: list });
+    }
+    case "rollbackMods": {
+      if (
+        !(await confirm(
+          "Откатить последнее обновление модов?",
+          "Моды вернутся к состоянию до последнего массового обновления.",
+        ))
+      )
+        return;
+      return worker("rollbackMods", { pack: p });
+    }
+    case "hasModRollback": {
+      const bdir = join(root, "backups", p.id);
+      if (!fs.existsSync(bdir)) return false;
       return fs
-        .readdirSync(dir, { withFileTypes: true })
-        .filter(
-          (x) =>
-            x.isDirectory() && /^\d{4}-\d{2}-\d{2}T[0-9.-]+Z$/.test(x.name),
-        )
-        .map((x) => x.name)
-        .sort()
-        .reverse();
+        .readdirSync(bdir, { withFileTypes: true })
+        .some((x) => x.isDirectory() && x.name.startsWith("mods-rollback-"));
+    }
+    case "restoreList":
+      return listBackups(p);
+    case "backupCleanupPreview": {
+      const list = listBackups(p);
+      const limit = Math.max(1, db.backupLimit || 0);
+      if (!db.backupLimit || list.length <= 1 || list.length <= limit) {
+        return { toDelete: [], keepCount: list.length, freedBytes: 0 };
+      }
+      const toDelete = list.slice(limit);
+      const freedBytes = toDelete.reduce((s, x) => s + x.sizeBytes, 0);
+      return { toDelete, keepCount: limit, freedBytes };
+    }
+    case "backupCleanupApply": {
+      const list = listBackups(p);
+      const limit = Math.max(1, db.backupLimit || 0);
+      if (!db.backupLimit || list.length <= 1 || list.length <= limit)
+        return "Удаление не требуется (сохранена защита единственной копии)";
+      const toDelete = list.slice(limit);
+      if (
+        !(await confirm(
+          "Очистить устаревшие копии миров?",
+          `Будет удалено копий: ${toDelete.length}. Самые свежие (${limit}) останутся.`,
+        ))
+      )
+        return;
+      for (const item of toDelete) {
+        fs.rmSync(join(root, "backups", p.id, item.id), {
+          recursive: true,
+          force: true,
+        });
+      }
+      return `Удалено старых копий: ${toDelete.length}`;
+    }
+    case "deleteBackup": {
+      const list = listBackups(p);
+      ensure(list.some((x) => x.id === a), "Копия не найдена");
+      ensure(
+        list.length > 1,
+        "Нельзя удалить единственную копию миров этой сборки.",
+      );
+      if (
+        !(await confirm(
+          "Удалить снимок миров?",
+          `Снимок ${a} будет удалён без возможности восстановления.`,
+        ))
+      )
+        return;
+      fs.rmSync(join(root, "backups", p.id, a), {
+        recursive: true,
+        force: true,
+      });
+      return "Снимок удалён";
     }
     case "restore": {
-      const ids = (await execute("restoreList", null)) as string[];
+      const ids = listBackups(p).map((x) => x.id);
       ensure(ids.includes(a), "Копия не найдена");
       const dir = join(root, "backups", p.id, a),
         saves = join(base, "saves");
@@ -657,12 +1493,12 @@ async function execute(cmd: string, a: any): Promise<any> {
       );
     }
     case "backup":
-      return backup(p)
+      return backup(p, "Создана пользователем")
         ? "Копия миров сохранена"
         : "В этой сборке ещё нет миров";
     case "export": {
       const r = await dialog.showSaveDialog(win, {
-        defaultPath: "ShdwnCraft.shdwn",
+        defaultPath: `${p.name.replace(/[\\/:*?"<>|]/g, "_") || "ShdwnCraft"}.shdwn`,
         filters: [{ name: "ShdwnCraft", extensions: ["shdwn"] }],
       });
       if (r.filePath) return worker("export", { pack: p, path: r.filePath });
@@ -674,7 +1510,11 @@ async function execute(cmd: string, a: any): Promise<any> {
       const f = join(base, a.dir, a.name);
       if (cmd === "trash" && !(await confirm("Переместить в корзину?", a.name)))
         return;
-      if (a.dir === "mods") backup(p);
+      if (a.dir === "mods")
+        backup(
+          p,
+          cmd === "trash" ? "Перед удалением мода" : "Перед переключением мода",
+        );
       if (cmd === "trash") await shell.trashItem(f);
       else {
         const target = f.endsWith(".disabled")
@@ -686,7 +1526,7 @@ async function execute(cmd: string, a: any): Promise<any> {
       return;
     }
     case "repair":
-      backup(p);
+      backup(p, "Перед проверкой файлов");
       return worker(cmd, { pack: p });
     case "play": {
       const user = db.users.find((u) => u.id === db.active);
@@ -695,16 +1535,48 @@ async function execute(cmd: string, a: any): Promise<any> {
         user.kind === "Локальный"
           ? ""
           : safeStorage.decryptString(Buffer.from(db.vault[user.id], "base64"));
-      return worker(
-        cmd,
-        { pack: p, user, refresh, ram: p.ram || ram(p) },
-        user.id,
-      );
+      const startedAt = new Date().toISOString();
+      const t0 = Date.now();
+      let exitCode = 0;
+      let summary = "Успешный выход";
+      try {
+        const res = await worker(
+          cmd,
+          { pack: p, user, refresh, ram: p.ram || ram(p) },
+          user.id,
+        );
+        return res;
+      } catch (err) {
+        exitCode = err instanceof CrashError ? 1 : -1;
+        summary = err instanceof Error ? err.message : "Сбой";
+        throw err;
+      } finally {
+        const durationSec = Math.max(0, Math.round((Date.now() - t0) / 1000));
+        p.lastPlayed = startedAt;
+        p.playTime = (p.playTime || 0) + durationSec;
+        db.history = [
+          {
+            id: randomUUID(),
+            packId: p.id,
+            packName: p.name,
+            mc: p.mc,
+            loader: p.loader,
+            user: user.name,
+            startedAt,
+            durationSec,
+            exitCode,
+            summary,
+          },
+          ...(db.history || []),
+        ].slice(0, 50);
+        save();
+      }
     }
     default:
       throw Error("Неизвестная операция");
   }
 }
+
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", () => {
@@ -715,22 +1587,64 @@ else {
     .whenReady()
     .then(() => {
       fs.mkdirSync(instances, { recursive: true });
+      fs.mkdirSync(backgrounds, { recursive: true });
+
+      protocol.handle("shd-local", (request) => {
+        try {
+          const u = new URL(request.url);
+          if (u.host !== "bg") return new Response("Not found", { status: 404 });
+          const name = decodeURIComponent(u.pathname.replace(/^\/+/, ""));
+          if (!/^[a-zA-Z0-9._-]{1,80}$/.test(name) || name.includes("..")) {
+            return new Response("Forbidden", { status: 403 });
+          }
+          const target = join(backgrounds, name);
+          if (!fs.existsSync(target)) {
+            return new Response("Not found", { status: 404 });
+          }
+          return net.fetch(pathToFileURL(target).toString());
+        } catch {
+          return new Response("Bad request", { status: 400 });
+        }
+      });
+
       if (fs.existsSync(connections))
         config = JSON.parse(fs.readFileSync(connections, "utf8"));
-      autoUpdater.on("error", () => {
-        progress("Не удалось проверить или установить обновление");
+
+      autoUpdater.on("download-progress", (info) => {
+        progress({
+          text: `Загрузка обновления · ${Math.round(info.percent)}%`,
+          stage: "update",
+          current: info.transferred,
+          total: info.total,
+          percent: Math.round(info.percent * 10) / 10,
+          speed: info.bytesPerSecond,
+        });
       });
-      db = fs.existsSync(data)
+
+      autoUpdater.on("error", () => {
+        progress({ text: "Не удалось проверить или установить обновление" });
+      });
+
+      const loaded = fs.existsSync(data)
         ? JSON.parse(fs.readFileSync(data, "utf8"))
         : { ...defaults, vault: {} };
+      const normalized = normalizeState(loaded);
+      db = {
+        ...normalized,
+        vault:
+          loaded && typeof loaded.vault === "object" && loaded.vault
+            ? loaded.vault
+            : {},
+      };
+
       session.defaultSession.setPermissionRequestHandler((_w, _p, cb) =>
         cb(false),
       );
       win = new BrowserWindow({
-        width: 1250,
-        height: 810,
-        minWidth: 940,
-        minHeight: 665,
+        width: 1280,
+        height: 820,
+        minWidth: 860,
+        minHeight: 580,
         backgroundColor: "#0c0e18",
         icon: join(__dirname, "../dist/mark.png"),
         autoHideMenuBar: true,
@@ -745,22 +1659,63 @@ else {
       win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       win.webContents.on("will-navigate", (e) => e.preventDefault());
       win.on("close", (e) => {
-        if (busy) {
+        if (busy || queueRunning) {
           e.preventDefault();
           win.minimize();
         }
       });
+
+      ipcMain.handle("shd-cancel", async (e) => {
+        if (
+          e.senderFrame !== win.webContents.mainFrame ||
+          e.senderFrame.url !== pathToFileURL(entry).href
+        ) {
+          return { error: "Недопустимый источник" };
+        }
+        cancelled = true;
+        downloadQueue = downloadQueue.filter((x) => x.status === "running");
+        emitQueue();
+        killActiveChild();
+        return { value: "Отмена операции…" };
+      });
+
       ipcMain.handle("shd", async (e, cmd, a) => {
         if (
           e.senderFrame !== win.webContents.mainFrame ||
-          e.senderFrame.url !== pathToFileURL(entry).href ||
-          busy
-        )
+          e.senderFrame.url !== pathToFileURL(entry).href
+        ) {
+          return { error: "Недопустимый источник" };
+        }
+        const allowDuringQueue = [
+          "state",
+          "enqueue",
+          "retryQueue",
+          "clearQueue",
+          "toggleFavoriteProject",
+          "toggleFavoritePack",
+        ].includes(cmd);
+        if (busy || (queueRunning && !allowDuringQueue)) {
           return { error: "Дождитесь окончания операции" };
+        }
+        if (allowDuringQueue && cmd !== "state") {
+          try {
+            return { value: await execute(cmd, a) };
+          } catch (err) {
+            return {
+              error: err instanceof Error ? err.message : "Ошибка операции",
+            };
+          }
+        }
         busy = true;
         try {
           return { value: await execute(cmd, a) };
         } catch (err) {
+          if (err instanceof CrashError) {
+            return {
+              error: err.message,
+              crashReport: err.crashReport,
+            };
+          }
           return {
             error: err instanceof Error ? err.message : "Ошибка операции",
           };
@@ -768,6 +1723,7 @@ else {
           busy = false;
         }
       });
+
       void win.loadFile(entry);
     })
     .catch(() => {

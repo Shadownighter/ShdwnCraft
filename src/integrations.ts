@@ -51,7 +51,15 @@ export function environmentFor(
         : kind === "Ely.by"
           ? ["SHD_ELY_ID", "SHD_ELY_SECRET"]
           : []
-      : ["install", "import", "search"].includes(cmd)
+      : [
+            "install",
+            "import",
+            "search",
+            "projectInfo",
+            "checkUpdates",
+            "updateMods",
+            "inspectArchive",
+          ].includes(cmd)
         ? ["SHD_CF_KEY"]
         : [];
   for (const key of names) {

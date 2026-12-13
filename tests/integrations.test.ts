@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { configure, checked, environmentFor } from "../src/integrations";
+
 test("Проверка канала и формата приложения", () => {
   for (const invalid of [
     "repo",
@@ -13,6 +14,7 @@ test("Проверка канала и формата приложения", () 
   assert.throws(() => checked("SHD_MSA_ID", "incorrect"));
   assert.throws(() => checked("SHD_CF_KEY", "a\rb"));
 });
+
 test("Обновление только заполненных полей и защита каждого значения", () => {
   const old = { SHD_CF_KEY: "existing" };
   assert.deepEqual(
@@ -28,6 +30,7 @@ test("Обновление только заполненных полей и з�
   );
   assert.deepEqual(old, { SHD_CF_KEY: "existing" });
 });
+
 test("Рабочий процесс получает только нужные параметры", () => {
   const env = {
     shd_ely_secret: "fixture",
@@ -42,7 +45,15 @@ test("Рабочий процесс получает только нужные �
     Path: "test",
     SHD_MSA_ID: "SHD_MSA_ID",
   });
-  assert.deepEqual(run("install"), { Path: "test", SHD_CF_KEY: "SHD_CF_KEY" });
+  for (const c of [
+    "install",
+    "projectInfo",
+    "checkUpdates",
+    "updateMods",
+    "inspectArchive",
+  ]) {
+    assert.deepEqual(run(c), { Path: "test", SHD_CF_KEY: "SHD_CF_KEY" });
+  }
   assert.deepEqual(run("export"), { Path: "test" });
   assert.deepEqual(run("auth", "Ely.by"), {
     Path: "test",
