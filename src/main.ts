@@ -17,6 +17,8 @@ import {
   Tray,
   nativeImage,
   screen,
+  clipboard,
+  ClipboardItem,
 } from "electron";
 import { autoUpdater } from "electron-updater";
 import { randomUUID } from "node:crypto";
@@ -40,6 +42,7 @@ import {
   type ThemeId,
 } from "./settings";
 import { analyzeCrash, sanitizeReport, type CrashReport } from "./diagnostics";
+import { DiscordPresence } from "./discord";
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -51,6 +54,7 @@ protocol.registerSchemesAsPrivileged([
 const root = app.getPath("userData"),
   instances = join(root, "instances"),
   backgrounds = join(root, "backgrounds"),
+  covers = join(root, "covers"),
   data = join(root, "library.json"),
   assets = app.isPackaged
     ? process.resourcesPath
@@ -93,9 +97,19 @@ export type QueueItem = {
   source: "mr" | "cf";
   key: string;
   packId?: string;
+  cover?: string;
   status: "pending" | "running" | "done" | "error";
   error?: string;
 };
+
+type ConsoleLine = {
+  time: string;
+  level: "info" | "warn" | "error";
+  text: string;
+};
+
+const discord = new DiscordPresence();
+let consoleLines: ConsoleLine[] = [];
 
 type UpdateState = {
   status:
@@ -230,6 +244,124 @@ function dirSize(dir: string): number {
   return total;
 }
 
+function pushConsole(rawText: string) {
+  const text = String(rawText || "").slice(0, 1000);
+  if (!text) return;
+  const level: ConsoleLine["level"] =
+    /\b(ERROR|FATAL|Exception|CRASH)\b/i.test(text)
+      ? "error"
+      : /\b(WARN|WARNING)\b/i.test(text)
+        ? "warn"
+        : "info";
+  const now = new Date();
+  const time = now.toTimeString().slice(0, 8);
+  const entry: ConsoleLine = { time, level, text };
+  consoleLines.push(entry);
+  if (consoleLines.length > 1000) consoleLines = consoleLines.slice(-1000);
+  if (win && !win.isDestroyed()) {
+    win.webContents.send("console-line", entry);
+  }
+}
+
+function syncDiscordPresence(playingPack?: Pack) {
+  let cid = "";
+  try {
+    cid = resolveSlot("SHD_DISCORD_ID") || "";
+  } catch {
+    cid = "";
+  }
+  const enabled = db ? db.discordRpc !== false : false;
+  discord.setConfig(enabled, cid);
+  if (!enabled || !cid) return;
+  if (playingPack) {
+    discord.setPlaying(playingPack.name, playingPack.mc, playingPack.loader);
+  } else {
+    discord.setMenu();
+  }
+}
+
+function safeCoverUrl(raw: unknown): string {
+  if (typeof raw !== "string" || !raw) return "";
+  const v = raw.trim();
+  if (/^cover-[a-zA-Z0-9._-]{1,80}\.(png|jpe?g|webp)$/i.test(v)) return v;
+  try {
+    const u = new URL(v);
+    if (
+      u.protocol === "https:" &&
+      [
+        "cdn.modrinth.com",
+        "media.forgecdn.net",
+        "mediafilez.forgecdn.net",
+        "edge.forgecdn.net",
+      ].includes(u.hostname.toLowerCase())
+    ) {
+      return u.toString();
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return "";
+}
+
+function resolveShotPath(packId: string, file: string): string {
+  ensure(
+    /^[0-9a-f-]{36}$/.test(packId) &&
+      typeof file === "string" &&
+      /^[a-zA-Z0-9._()\-\s]{1,120}\.(png|jpe?g|webp)$/i.test(file) &&
+      !file.includes(".."),
+    "Недопустимый путь скриншота",
+  );
+  return join(instances, packId, "screenshots", file);
+}
+
+function listScreenshots(filterPackId = "") {
+  const out: {
+    packId: string;
+    packName: string;
+    file: string;
+    url: string;
+    sizeBytes: number;
+    mtime: string;
+  }[] = [];
+  const targetPacks = filterPackId
+    ? db.packs.filter((p) => p.id === filterPackId)
+    : db.packs;
+  for (const p of targetPacks) {
+    if (!/^[0-9a-f-]{36}$/.test(p.id)) continue;
+    const dir = join(instances, p.id, "screenshots");
+    if (!fs.existsSync(dir)) continue;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (
+        !e.isFile() ||
+        e.isSymbolicLink() ||
+        !/\.(png|jpe?g|webp)$/i.test(e.name)
+      )
+        continue;
+      const full = join(dir, e.name);
+      try {
+        const st = fs.statSync(full);
+        out.push({
+          packId: p.id,
+          packName: p.name,
+          file: e.name,
+          url: `shd-local://shot/${encodeURIComponent(p.id)}/${encodeURIComponent(e.name)}`,
+          sizeBytes: st.size,
+          mtime: st.mtime.toISOString(),
+        });
+      } catch {
+        // skip unreadable
+      }
+    }
+  }
+  return out.sort((a, b) => b.mtime.localeCompare(a.mtime));
+}
+
 function snapshot() {
   const { vault, ...state } = db;
   return {
@@ -237,11 +369,17 @@ function snapshot() {
     version: app.getVersion(),
     releases: configured("SHD_RELEASES") || !!process.env.SHD_UPDATE_TEST_URL,
     mb,
-    packs: db.packs.map((p) => ({ ...p, recommended: ram(p) })),
+    packs: db.packs.map((p) => ({
+      ...p,
+      recommended: ram(p),
+      modCount: files(p, "mods").filter((x) => !x.endsWith(".disabled")).length,
+    })),
     playing,
     cf: configured("SHD_CF_KEY"),
     ms: configured("SHD_MSA_ID"),
     ely: configured("SHD_ELY_ID"),
+    discordConfigured: configured("SHD_DISCORD_ID"),
+    recentScreenshots: listScreenshots().slice(0, 3),
     updateState,
     lastCrash,
   };
@@ -468,10 +606,13 @@ function worker(
             eta: typeof r.eta === "number" ? r.eta : undefined,
           });
         }
+        if (r.console) pushConsole(String(r.console));
         if (r.rotate && uid) seal(uid, r.rotate);
         if (r.playing) {
           playing = true;
-          const packId = (params.pack as Pack | undefined)?.id;
+          const packObj = params.pack as Pack | undefined;
+          const packId = packObj?.id;
+          if (cmd === "play" && packObj) syncDiscordPresence(packObj);
           if (!win.isDestroyed()) {
             win.webContents.send("playing-state", { playing: true, packId });
           }
@@ -500,6 +641,7 @@ function worker(
       playing = false;
       if (activeChild === child) activeChild = null;
       if (wasPlaying && !win.isDestroyed()) {
+        syncDiscordPresence(undefined);
         win.webContents.send("playing-state", { playing: false });
         if (
           db.launchAction !== "keep" &&
@@ -754,6 +896,7 @@ async function processQueue() {
             ram: 0,
             java: "",
             icon: "❖",
+            cover: safeCoverUrl(next.cover),
           });
           db.packs.push(item);
           db.current = newId;
@@ -911,6 +1054,7 @@ async function execute(cmd: string, a: any): Promise<any> {
     )
       return "Изменения отменены";
     storeSettings(next);
+    syncDiscordPresence();
     return "Настройки подключений сохранены на этом компьютере";
   }
 
@@ -923,6 +1067,7 @@ async function execute(cmd: string, a: any): Promise<any> {
     )
       return;
     storeSettings({});
+    syncDiscordPresence();
     return "Локальные параметры подключений сброшены";
   }
 
@@ -952,6 +1097,7 @@ async function execute(cmd: string, a: any): Promise<any> {
       source: a.source,
       key: String(a.key),
       packId: targetPack?.id,
+      cover: a.type === "modpack" ? safeCoverUrl(a.cover) : undefined,
       status: "pending",
     });
     emitQueue();
@@ -1083,6 +1229,10 @@ async function execute(cmd: string, a: any): Promise<any> {
     }
     const marker = join(root, "installs", p.id + ".json");
     if (fs.existsSync(marker)) fs.rmSync(marker, { force: true });
+    if (p.cover && /^cover-[a-zA-Z0-9._-]+$/i.test(p.cover)) {
+      const cf = join(covers, p.cover);
+      if (fs.existsSync(cf)) fs.rmSync(cf, { force: true });
+    }
     db.packs = db.packs.filter((x) => x.id !== p.id);
     if (db.current === p.id) db.current = db.packs[0]?.id || "";
     save();
@@ -1160,6 +1310,10 @@ async function execute(cmd: string, a: any): Promise<any> {
       );
       db.defaultJava = a.defaultJava;
     }
+    if (a.discordRpc !== undefined) {
+      db.discordRpc = !!a.discordRpc;
+      syncDiscordPresence();
+    }
     save();
     return "Сохранено";
   }
@@ -1202,6 +1356,46 @@ async function execute(cmd: string, a: any): Promise<any> {
     return "Фон сброшен";
   }
 
+  if (cmd === "pickPackCover") {
+    const p = pack(a);
+    const r = await dialog.showOpenDialog(win, {
+      properties: ["openFile"],
+      filters: [
+        { name: "Изображения", extensions: ["png", "jpg", "jpeg", "webp"] },
+      ],
+    });
+    if (r.canceled) return;
+    const src = r.filePaths[0];
+    const stat = fs.statSync(src);
+    ensure(
+      stat.isFile() && stat.size <= 15 * 1024 * 1024,
+      "Выберите изображение до 15 МБ",
+    );
+    const ext = extname(src).toLowerCase();
+    ensure([".png", ".jpg", ".jpeg", ".webp"].includes(ext));
+    fs.mkdirSync(covers, { recursive: true });
+    const name = `cover-${p.id.slice(0, 8)}-${randomUUID().slice(0, 6)}${ext}`;
+    fs.copyFileSync(src, join(covers, name));
+    if (p.cover && /^cover-[a-zA-Z0-9._-]+$/i.test(p.cover)) {
+      const old = join(covers, p.cover);
+      if (fs.existsSync(old)) fs.rmSync(old, { force: true });
+    }
+    p.cover = name;
+    save();
+    return "Обложка сборки обновлена";
+  }
+
+  if (cmd === "clearPackCover") {
+    const p = pack(a);
+    if (p.cover && /^cover-[a-zA-Z0-9._-]+$/i.test(p.cover)) {
+      const old = join(covers, p.cover);
+      if (fs.existsSync(old)) fs.rmSync(old, { force: true });
+    }
+    p.cover = "";
+    save();
+    return "Обложка сброшена";
+  }
+
   if (cmd === "pickJava") {
     const r = await dialog.showOpenDialog(win, {
       properties: ["openFile"],
@@ -1231,6 +1425,12 @@ async function execute(cmd: string, a: any): Promise<any> {
       jvmArgs: String(a.jvmArgs || "").trim(),
       windowWidth: Number(a.windowWidth || 0),
       windowHeight: Number(a.windowHeight || 0),
+      cover: old?.cover || safeCoverUrl(a.cover),
+      accountId:
+        typeof a.accountId === "string" &&
+        db.users.some((u) => u.id === a.accountId)
+          ? a.accountId
+          : "",
     });
     ensure(
       !p.java ||
@@ -1300,6 +1500,9 @@ async function execute(cmd: string, a: any): Promise<any> {
         return;
       db.users = db.users.filter((x) => x.id !== a);
       delete db.vault[a];
+      for (const pk of db.packs) {
+        if (pk.accountId === a) pk.accountId = "";
+      }
       if (db.active === a) db.active = db.users[0]?.id || "";
     } else db.active = a;
     save();
@@ -1474,12 +1677,7 @@ async function execute(cmd: string, a: any): Promise<any> {
     );
   }
 
-  if (cmd === "exportDiagnostics") {
-    const r = await dialog.showSaveDialog(win, {
-      defaultPath: "ShdwnCraft-diagnostics.txt",
-      filters: [{ name: "Текст", extensions: ["txt"] }],
-    });
-    if (!r.filePath) return;
+  const buildDiagnosticsText = () => {
     const lines = [
       `ShdwnCraft Diagnostics Report (${app.getVersion()})`,
       `OS: ${process.platform} ${process.arch} ${osRelease()}`,
@@ -1509,12 +1707,66 @@ async function execute(cmd: string, a: any): Promise<any> {
       }
     }
     const secrets = db.users.map((u) => u.name);
-    fs.writeFileSync(
-      r.filePath,
-      sanitizeReport(lines.join("\n"), secrets),
-      "utf8",
-    );
+    return sanitizeReport(lines.join("\n"), secrets);
+  };
+
+  if (cmd === "exportDiagnostics") {
+    const r = await dialog.showSaveDialog(win, {
+      defaultPath: "ShdwnCraft-diagnostics.txt",
+      filters: [{ name: "Текст", extensions: ["txt"] }],
+    });
+    if (!r.filePath) return;
+    fs.writeFileSync(r.filePath, buildDiagnosticsText(), "utf8");
     return "Очищенный отчёт сохранён";
+  }
+
+  if (cmd === "copyCrashReport") {
+    await clipboard.writeText(buildDiagnosticsText());
+    return "Чистый отчёт скопирован в буфер обмена";
+  }
+
+  if (cmd === "screenshots") {
+    return listScreenshots(typeof a?.packId === "string" ? a.packId : "");
+  }
+
+  if (cmd === "copyScreenshot") {
+    const full = resolveShotPath(String(a?.packId || ""), String(a?.file || ""));
+    ensure(fs.existsSync(full), "Скриншот не найден");
+    const png = nativeImage.createFromPath(full).toPNG();
+    await clipboard.write([
+      new ClipboardItem({
+        "image/png": new Blob([new Uint8Array(png)], { type: "image/png" }),
+      }),
+    ]);
+    return "Скриншот скопирован в буфер";
+  }
+
+  if (cmd === "revealScreenshot") {
+    const full = resolveShotPath(String(a?.packId || ""), String(a?.file || ""));
+    ensure(fs.existsSync(full), "Скриншот не найден");
+    shell.showItemInFolder(full);
+    return;
+  }
+
+  if (cmd === "deleteScreenshot") {
+    const full = resolveShotPath(String(a?.packId || ""), String(a?.file || ""));
+    ensure(fs.existsSync(full), "Скриншот не найден");
+    if (
+      !(await confirm(
+        "Удалить скриншот?",
+        `Файл ${String(a?.file || "")} будет перемещён в корзину.`,
+      ))
+    )
+      return;
+    await shell.trashItem(full);
+    return "Скриншот перемещён в корзину";
+  }
+
+  if (cmd === "consoleBuffer") return consoleLines;
+
+  if (cmd === "clearConsole") {
+    consoleLines = [];
+    return "Консоль очищена";
   }
 
   const p = pack(),
@@ -1741,8 +1993,11 @@ async function execute(cmd: string, a: any): Promise<any> {
       backup(p, "Перед проверкой файлов");
       return worker(cmd, { pack: p });
     case "play": {
-      const user = db.users.find((u) => u.id === db.active);
+      const user =
+        (p.accountId && db.users.find((u) => u.id === p.accountId)) ||
+        db.users.find((u) => u.id === db.active);
       ensure(user, "Выберите аккаунт");
+      pushConsole(`=== Запуск «${p.name}» (${p.mc} · ${p.loader}) · ${user.name} ===`);
       const refresh =
         user.kind === "Локальный"
           ? ""
@@ -1813,6 +2068,7 @@ else {
     isQuitting = true;
     cancelled = true;
     if (!playing) killActiveChild();
+    discord.dispose();
     tray?.destroy();
     tray = null;
   });
@@ -1821,20 +2077,37 @@ else {
     .then(() => {
       fs.mkdirSync(instances, { recursive: true });
       fs.mkdirSync(backgrounds, { recursive: true });
+      fs.mkdirSync(covers, { recursive: true });
 
       protocol.handle("shd-local", (request) => {
         try {
           const u = new URL(request.url);
-          if (u.host !== "bg") return new Response("Not found", { status: 404 });
-          const name = decodeURIComponent(u.pathname.replace(/^\/+/, ""));
-          if (!/^[a-zA-Z0-9._-]{1,80}$/.test(name) || name.includes("..")) {
-            return new Response("Forbidden", { status: 403 });
+          if (u.host === "bg" || u.host === "cover") {
+            const name = decodeURIComponent(u.pathname.replace(/^\/+/, ""));
+            if (!/^[a-zA-Z0-9._-]{1,80}$/.test(name) || name.includes("..")) {
+              return new Response("Forbidden", { status: 403 });
+            }
+            const dir = u.host === "bg" ? backgrounds : covers;
+            const target = join(dir, name);
+            if (!fs.existsSync(target)) {
+              return new Response("Not found", { status: 404 });
+            }
+            return net.fetch(pathToFileURL(target).toString());
           }
-          const target = join(backgrounds, name);
-          if (!fs.existsSync(target)) {
-            return new Response("Not found", { status: 404 });
+          if (u.host === "shot") {
+            const parts = u.pathname.replace(/^\/+/, "").split("/");
+            if (parts.length !== 2) {
+              return new Response("Not found", { status: 404 });
+            }
+            const packId = decodeURIComponent(parts[0]);
+            const file = decodeURIComponent(parts[1]);
+            const target = resolveShotPath(packId, file);
+            if (!fs.existsSync(target) || fs.lstatSync(target).isSymbolicLink()) {
+              return new Response("Not found", { status: 404 });
+            }
+            return net.fetch(pathToFileURL(target).toString());
           }
-          return net.fetch(pathToFileURL(target).toString());
+          return new Response("Not found", { status: 404 });
         } catch {
           return new Response("Bad request", { status: 400 });
         }
@@ -1869,6 +2142,7 @@ else {
             ? loaded.vault
             : {},
       };
+      syncDiscordPresence();
 
       session.defaultSession.setPermissionRequestHandler((_w, _p, cb) =>
         cb(false),
@@ -1964,7 +2238,7 @@ else {
           if (win.isMinimized()) win.restore();
           win.show();
           win.focus();
-          if (["House", "Boxes", "Compass", "Shirt", "Users", "Settings"].includes(page)) {
+          if (["House", "Boxes", "Compass", "Shirt", "Camera", "Users", "Settings"].includes(page)) {
             win.webContents.send("navigate", page);
           }
         } else if (actStr === "quickPlay" || actStr.startsWith("play:")) {

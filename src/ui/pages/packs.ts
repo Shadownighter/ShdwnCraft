@@ -41,10 +41,30 @@ export function renderPacks(): string {
   </div>`;
 
   if (!p) {
-    return `${topBar}<div class="empty">Пока нет сборок. Нажмите «Новая сборка» или импортируйте архив .mrpack / .zip / .shdwn.</div>`;
+    return `${topBar}
+      <div class="empty-cards-grid">
+        <button type="button" data-cmd="new" class="ui-card spotlight empty-action-card stagger-item" style="--i:0">
+          <span class="pack-badge">${icon("Plus", 20)}</span>
+          <h3>Создать с нуля</h3>
+          <small>Выберите версию Minecraft (релиз или снапшот) и загрузчик Fabric, Forge, NeoForge или Quilt.</small>
+        </button>
+        <button type="button" data-cmd="nav:Compass" class="ui-card spotlight empty-action-card stagger-item" style="--i:1">
+          <span class="pack-badge">${icon("Compass", 20)}</span>
+          <h3>Выбрать в каталоге</h3>
+          <small>Готовые популярные сборки из Modrinth и CurseForge с установкой в 1 клик.</small>
+        </button>
+        <button type="button" data-cmd="inspectImport" class="ui-card spotlight empty-action-card stagger-item" style="--i:2">
+          <span class="pack-badge">${icon("Download", 20)}</span>
+          <h3>Импортировать архив</h3>
+          <small>Поддерживаются форматы .mrpack (Modrinth), CurseForge .zip и .shdwn.</small>
+        </button>
+      </div>`;
   }
 
-  const headerCard = Card(`
+  const boundUser = p.accountId ? st.users.find((u) => u.id === p.accountId) : undefined;
+
+  const headerCard = Card(
+    `
     <div class="split">
       <div class="row" style="gap:14px">
         <span class="pack-badge" style="width:48px;height:48px;font-size:24px">${p.icon}</span>
@@ -64,6 +84,7 @@ export function renderPacks(): string {
             <span class="tag is-accent">${esc(loaderLabel(p.loader))}${p.build ? " " + esc(p.build) : ""}</span>
             <span class="tag">${p.ram || st.defaultRam || p.recommended} МБ RAM</span>
             ${p.playTime ? `<span class="tag">${icon("Clock", 12)} ${fmtDuration(p.playTime)}</span>` : ""}
+            ${boundUser ? `<span class="tag is-ok">${icon("Users", 12)} ${esc(boundUser.name)}</span>` : ""}
           </div>
         </div>
       </div>
@@ -76,6 +97,8 @@ export function renderPacks(): string {
           <div id="pack-more-menu" class="menu-drop" hidden>
             <button type="button" data-cmd="repair" class="ctx-item">${icon("RefreshCw", 15)}<span>Установить / проверить</span></button>
             ${p.loader !== "vanilla" ? `<button type="button" data-cmd="optPreset" class="ctx-item">${icon("Zap", 15)}<span>Оптимизация FPS</span></button>` : ""}
+            <button type="button" data-cmd="pickPackCover" class="ctx-item">${icon("Camera", 15)}<span>Сменить обложку Hero</span></button>
+            ${p.cover ? `<button type="button" data-cmd="clearPackCover" class="ctx-item">${icon("ImageOff", 15)}<span>Сбросить обложку</span></button>` : ""}
             <button type="button" data-cmd="clone" class="ctx-item">${icon("Copy", 15)}<span>Копия сборки</span></button>
             <button type="button" data-cmd="export" class="ctx-item">${icon("ArrowUpFromLine", 15)}<span>Экспорт (.shdwn)</span></button>
             <div class="ctx-sep"></div>
@@ -89,7 +112,10 @@ export function renderPacks(): string {
         ${Button({ cmd: "play", label: "Играть", ico: "Play", variant: "primary" })}
       </div>
     </div>
-  `);
+  `,
+    "stagger-item",
+    'style="--i:0"',
+  );
 
   const tabBar = `<div class="split">
     ${Tabs(
@@ -128,7 +154,8 @@ export function renderPacks(): string {
     const list = q
       ? store.worlds.filter((w) => w.name.toLowerCase().includes(q))
       : store.worlds;
-    bodyHtml = Card(`
+    bodyHtml = Card(
+      `
       <div class="stack">
         <div class="split">
           <small>Миров: ${store.worlds.length}</small>
@@ -138,7 +165,7 @@ export function renderPacks(): string {
           list.length
             ? `<div class="item-list">${list
                 .map(
-                  (w) => `<div class="item-row">
+                  (w, wi) => `<div class="item-row stagger-item" style="--i:${wi}">
                     <span class="grow"><strong>${esc(w.name)}</strong><br><small>${fmtBytes(w.sizeBytes)} · ${fmtDate(w.updatedAt)}</small></span>
                     ${Button({ cmd: `openWorld:${w.name}`, ico: "FolderOpen", variant: "icon", title: "Открыть папку мира" })}
                     ${Button({ cmd: `deleteWorld:${w.name}`, ico: "Trash2", variant: "icon", extraClass: "is-danger", title: "Удалить мир (с бэкапом)" })}
@@ -148,13 +175,17 @@ export function renderPacks(): string {
             : `<p>Миров пока нет. Они появятся после первого создания мира в игре.</p>`
         }
       </div>
-    `);
+    `,
+      "stagger-item",
+      'style="--i:1"',
+    );
   } else {
     const q = store.fileQuery.trim().toLowerCase();
     const filtered = q
       ? store.items.filter((x) => x.toLowerCase().includes(q))
       : store.items;
-    bodyHtml = Card(`
+    bodyHtml = Card(
+      `
       <div class="stack">
         <div class="split">
           <small>Файлов: ${store.items.length}${q ? ` (найдено ${filtered.length})` : ""}</small>
@@ -171,10 +202,10 @@ export function renderPacks(): string {
         ${
           filtered.length
             ? `<div class="item-list">${filtered
-                .map((x) => {
+                .map((x, fi) => {
                   const idx = store.items.indexOf(x);
                   const off = x.endsWith(".disabled");
-                  return `<div class="item-row ${off ? "is-disabled" : ""}">
+                  return `<div class="item-row ${off ? "is-disabled" : ""} stagger-item" style="--i:${fi}">
                     <span class="grow">${esc(x.replace(/\.disabled$/, ""))}</span>
                     <input type="checkbox" class="ui-switch" data-cmd="toggle:${idx}" ${off ? "" : "checked"} title="${off ? "Включить" : "Отключить"}">
                     ${Button({ cmd: `trash:${idx}`, ico: "Trash2", variant: "icon", extraClass: "is-danger", title: "Удалить в корзину" })}
@@ -184,7 +215,10 @@ export function renderPacks(): string {
             : `<p>Здесь пока пусто.</p>`
         }
       </div>
-    `);
+    `,
+      "stagger-item",
+      'style="--i:1"',
+    );
   }
 
   return `${topBar}${headerCard}${tabBar}${bodyHtml}`;

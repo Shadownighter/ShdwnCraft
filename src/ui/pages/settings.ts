@@ -16,7 +16,8 @@ export function renderSettings(): string {
   const maxRam = Math.max(2048, Math.min(32768, Math.floor((st.mb - 1024) / 512) * 512));
   const curRam = st.defaultRam || 0;
 
-  const appearanceCard = Card(`
+  const appearanceCard = Card(
+    `
     <div class="stack">
       <h3>Внешний вид</h3>
       <div class="row">
@@ -26,16 +27,20 @@ export function renderSettings(): string {
           `<div class="row" style="gap:6px;flex-wrap:nowrap"><input id="set-color" type="color" value="${st.color}" class="auto-setting" style="width:42px;height:36px;border:0;background:transparent;cursor:pointer;flex-shrink:0">${Button({ cmd: "accent:#9d7bff", label: "Фиол" })}${Button({ cmd: "accent:#44e2ed", label: "Бирюза" })}</div>`,
         )}
       </div>
-      ${Switch("set-motion", "Плавные анимации", st.motion, "Плавное появление страниц и кнопок", "auto-setting")}
-      ${Switch("set-lowSpec", "Режим для слабых ПК", !!st.lowSpec, "Отключает эффекты размытия и тяжёлую графику", "auto-setting")}
+      ${Switch("set-motion", "Плавные анимации", st.motion, "Пружинные переходы, Sliding Pill и Stagger", "auto-setting")}
+      ${Switch("set-lowSpec", "Режим для слабых ПК", !!st.lowSpec, "Отключает blur, свечение и Cursor Spotlight", "auto-setting")}
       <div class="row">
         ${Button({ cmd: "pickBackground", label: st.background ? "Сменить фон" : "Выбрать фон", ico: "ImageIcon" })}
         ${st.background ? Button({ cmd: "clearBackground", label: "Убрать фон", ico: "X", variant: "ghost" }) : ""}
       </div>
     </div>
-  `);
+  `,
+    "stagger-item",
+    'style="--i:0"',
+  );
 
-  const perfCard = Card(`
+  const perfCard = Card(
+    `
     <div class="stack">
       <h3>Производительность и Java</h3>
       <div class="stack" style="gap:6px">
@@ -66,9 +71,13 @@ export function renderSettings(): string {
         </div>
       </div>
     </div>
-  `);
+  `,
+    "stagger-item",
+    'style="--i:1"',
+  );
 
-  const trayCard = Card(`
+  const trayCard = Card(
+    `
     <div class="stack">
       <h3>Запуск и окно</h3>
       ${Field(
@@ -96,14 +105,27 @@ export function renderSettings(): string {
           "auto-setting",
         ),
       )}
+      ${Switch(
+        "set-discordRpc",
+        "Discord Rich Presence",
+        st.discordRpc !== false,
+        st.discordConfigured
+          ? "Показывать сборку, версию Minecraft и время в Discord"
+          : "Для активации укажите Discord Application ID в подключениях",
+        "auto-setting",
+      )}
       ${Field(
         "Хранить бэкапов на сборку (0 = без лимита)",
         `<input id="set-backupLimit" type="number" min="0" max="100" class="ui-input auto-setting" value="${st.backupLimit ?? 10}">`,
       )}
     </div>
-  `);
+  `,
+    "stagger-item",
+    'style="--i:2"',
+  );
 
-  const aboutCard = Card(`
+  const aboutCard = Card(
+    `
     <div class="stack">
       <div class="split">
         <div>
@@ -121,17 +143,21 @@ export function renderSettings(): string {
       </div>
       <div class="row">
         ${Button({ cmd: "exportDiagnostics", label: "Отчёт диагностики", ico: "FileText" })}
+        ${st.lastCrash ? Button({ cmd: "showLastCrash", label: "Последний сбой", ico: "AlertTriangle" }) : ""}
         ${Button({ cmd: "reset", label: "Сбросить тему", ico: "RotateCcw", variant: "ghost" })}
       </div>
       <details>
         <summary style="cursor:pointer;font-size:12.5px;color:var(--mut)">Расширенные ключи и канал обновлений</summary>
         <div class="stack" style="margin-top:10px;gap:8px">
-          <small>Modrinth · без ключа | Ely.by · PKCE | GitHub Releases · ${st.releases ? "подключён" : "нет"} | CurseForge · ${st.cf ? "ключ задан" : "не задан"} | Microsoft · ${st.ms ? "ID задан" : "не задан"}</small>
+          <small>Modrinth · без ключа | Ely.by · PKCE | GitHub Releases · ${st.releases ? "подключён" : "нет"} | CurseForge · ${st.cf ? "ключ задан" : "не задан"} | Discord RPC · ${st.discordConfigured ? "ID задан" : "не задан"} | Microsoft · ${st.ms ? "ID задан" : "не задан"}</small>
           <div>${Button({ cmd: "providersDialog", label: "Настроить подключения", ico: "SlidersHorizontal" })}</div>
         </div>
       </details>
     </div>
-  `);
+  `,
+    "stagger-item",
+    'style="--i:3"',
+  );
 
   return `<div class="settings-grid">${appearanceCard}${perfCard}${trayCard}${aboutCard}</div>`;
 }

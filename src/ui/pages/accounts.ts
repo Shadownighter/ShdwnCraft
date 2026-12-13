@@ -1,18 +1,22 @@
-import { Button, Card, esc } from "../components";
+import { AvatarHead, Button, Card, esc } from "../components";
 import { currentUser, store } from "../store";
 
 export function renderAccounts(): string {
   const st = store.state;
   const active = currentUser();
 
-  const leftCard = Card(`
+  const leftCard = Card(
+    `
     <div class="stack">
-      <small>Активный профиль</small>
+      <div class="split">
+        <small>Активный профиль</small>
+        <span class="tag">Всего: ${st.users.length}</span>
+      </div>
       ${
         active
           ? `<div class="row" style="gap:14px">
-              <span class="pack-badge" style="width:52px;height:52px;font-size:22px">${esc(active.name[0])}</span>
-              <div class="stack" style="gap:3px">
+              ${AvatarHead(active.name, 52)}
+              <div class="stack" style="gap:4px">
                 <h2>${esc(active.name)}</h2>
                 <span class="tag is-accent">${esc(active.kind)}</span>
               </div>
@@ -30,9 +34,13 @@ export function renderAccounts(): string {
             </div>`
       }
     </div>
-  `);
+  `,
+    "stagger-item",
+    'style="--i:0"',
+  );
 
-  const rightCard = Card(`
+  const rightCard = Card(
+    `
     <div class="stack">
       <h3>Добавить или войти</h3>
       <div class="row">
@@ -51,19 +59,26 @@ export function renderAccounts(): string {
         </div>
       </details>
     </div>
-  `);
+  `,
+    "stagger-item",
+    'style="--i:1"',
+  );
 
   const list = st.users.length
     ? `<div class="stack">
-        <h3>Сохранённые профили</h3>
+        <div class="split">
+          <h3>Сохранённые профили</h3>
+          <small>Любой профиль можно также закрепить за отдельной сборкой в её настройках.</small>
+        </div>
         <div class="item-list">
           ${st.users
-            .map(
-              (u, i) => `<div class="item-row">
-                <span class="pack-badge" style="width:36px;height:36px;font-size:15px">${esc(u.name[0])}</span>
+            .map((u, i) => {
+              const boundPacks = st.packs.filter((p) => p.accountId === u.id).length;
+              return `<div class="item-row stagger-item" style="--i:${i}">
+                ${AvatarHead(u.name, 36)}
                 <div class="grow">
                   <strong>${esc(u.name)}</strong><br>
-                  <small>${esc(u.kind)}</small>
+                  <small>${esc(u.kind)}${boundPacks ? ` · закреплён за сборками: ${boundPacks}` : ""}</small>
                 </div>
                 ${Button({
                   cmd: `account:${i}`,
@@ -78,8 +93,8 @@ export function renderAccounts(): string {
                   extraClass: "is-danger",
                   title: "Убрать профиль",
                 })}
-              </div>`,
-            )
+              </div>`;
+            })
             .join("")}
         </div>
       </div>`

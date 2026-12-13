@@ -61,7 +61,42 @@ export function Button(opts: {
 }
 
 export function Card(body: string, cls = "", attrs = ""): string {
-  return `<div class="ui-card ${cls}" ${attrs}>${body}</div>`;
+  return `<div class="ui-card spotlight ${cls}" ${attrs}>${body}</div>`;
+}
+
+/**
+ * Генерирует чёткую пиксельную SVG-голову скина (8×8) по нику пользователя.
+ * Работает 100% локально без внешних запросов.
+ */
+export function AvatarHead(name: string, size = 32): string {
+  const clean = (name || "?").trim() || "?";
+  let hash = 2166136261;
+  for (let i = 0; i < clean.length; i++) {
+    hash ^= clean.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const h = Math.abs(hash);
+  const skins = ["#f1c29b", "#e3ad84", "#c68960", "#8d5524", "#e8d2c4"];
+  const hairs = ["#3b251e", "#6b3f27", "#231f2e", "#9b6b3b", "#4e397a", "#1e3a4c"];
+  const eyes = ["#44e2ed", "#9d7bff", "#5be0a8", "#60a5fa", "#f4be6a"];
+  const skin = skins[h % skins.length];
+  const hair = hairs[(h >> 4) % hairs.length];
+  const eye = eyes[(h >> 8) % eyes.length];
+  const darkHair = "rgba(0,0,0,0.22)";
+
+  return `<svg class="avatar-head" width="${size}" height="${size}" viewBox="0 0 8 8" shape-rendering="crispEdges" aria-hidden="true">
+    <rect width="8" height="8" fill="${skin}"/>
+    <rect x="0" y="0" width="8" height="2" fill="${hair}"/>
+    <rect x="0" y="2" width="1" height="2" fill="${hair}"/>
+    <rect x="7" y="2" width="1" height="2" fill="${hair}"/>
+    <rect x="1" y="0" width="6" height="1" fill="${darkHair}"/>
+    <rect x="1" y="4" width="1" height="1" fill="#ffffff"/>
+    <rect x="2" y="4" width="1" height="1" fill="${eye}"/>
+    <rect x="5" y="4" width="1" height="1" fill="${eye}"/>
+    <rect x="6" y="4" width="1" height="1" fill="#ffffff"/>
+    <rect x="3" y="5" width="2" height="1" fill="rgba(0,0,0,0.16)"/>
+    <rect x="2" y="6" width="4" height="1" fill="rgba(0,0,0,0.2)"/>
+  </svg>`;
 }
 
 export function Dropdown(
@@ -105,7 +140,7 @@ export function Tabs(
   activeId: string,
   prefix: string,
 ): string {
-  return `<div class="ui-tabs">${items
+  return `<div class="ui-tabs" data-tab-group="${esc(prefix)}"><span class="tab-pill" aria-hidden="true"></span>${items
     .map(
       (t) =>
         `<button type="button" data-cmd="${esc(prefix + ":" + t.id)}" class="ui-tab ${t.id === activeId ? "is-active" : ""}">${t.ico ? icon(t.ico, 15) : ""}<span>${esc(t.label)}</span>${typeof t.count === "number" && t.count > 0 ? `<span class="ui-tab-badge">${t.count}</span>` : ""}</button>`,

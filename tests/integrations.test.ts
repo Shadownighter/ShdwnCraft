@@ -60,4 +60,13 @@ test("Рабочий процесс получает только нужные �
     SHD_ELY_ID: "SHD_ELY_ID",
     SHD_ELY_SECRET: "SHD_ELY_SECRET",
   });
+  assert.throws(() => checked("SHD_DISCORD_ID", "not-digits"));
+  assert.equal(checked("SHD_DISCORD_ID", " 123456789012345678 "), "123456789012345678");
+  assert.deepEqual(
+    environmentFor("play", "Локальный", (k) => k, {
+      Path: "test",
+      SHD_DISCORD_ID: "123456789012345678",
+    }),
+    { Path: "test" },
+  );
 });

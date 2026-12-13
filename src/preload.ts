@@ -29,4 +29,7 @@ contextBridge.exposeInMainWorld("shd", {
   ) => ipcRenderer.on("tray-sync", (_, payload) => fn(payload)),
   onNavigate: (fn: (page: string) => void) =>
     ipcRenderer.on("navigate", (_, page) => fn(page)),
+  onConsoleLine: (
+    fn: (entry: { time: string; level: string; text: string }) => void,
+  ) => ipcRenderer.on("console-line", (_, entry) => fn(entry)),
 });

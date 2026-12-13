@@ -43,6 +43,7 @@ test("профиль и загрузчики", () => {
     assert.throws(() => validate({ ...p, loader: "bad" }));
     assert.throws(() => validate({ ...p, jvmArgs: "bad\narg" }));
     assert.throws(() => validate({ ...p, windowWidth: 100 }));
+    assert.throws(() => validate({ ...p, cover: "../secret.png" }));
   }
 });
 
@@ -78,6 +79,9 @@ test("миграция состояния 0.2.0 к актуальной схем
   assert.equal(next.launchAction, "tray");
   assert.equal(next.defaultRam, 0);
   assert.equal(next.defaultJava, "");
+  assert.equal(next.discordRpc, true);
+  assert.equal(next.packs[0].cover, "");
+  assert.equal(next.packs[0].accountId, "");
 
   const custom = normalizeState({
     ...legacy,
@@ -85,9 +89,11 @@ test("миграция состояния 0.2.0 к актуальной схем
     launchAction: "keep",
     defaultRam: 4096,
     defaultJava: "C:/Java/bin/javaw.exe",
+    discordRpc: false,
   });
   assert.equal(custom.closeAction, "quit");
   assert.equal(custom.launchAction, "keep");
   assert.equal(custom.defaultRam, 4096);
   assert.equal(custom.defaultJava, "C:/Java/bin/javaw.exe");
+  assert.equal(custom.discordRpc, false);
 });

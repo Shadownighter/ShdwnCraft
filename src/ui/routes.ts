@@ -5,6 +5,7 @@ export type RouteId =
   | "Boxes"
   | "Compass"
   | "Shirt"
+  | "Camera"
   | "Users"
   | "Settings";
 
@@ -16,14 +17,14 @@ export type RouteDef = {
   description: string;
 };
 
-// Единый реестр разделов и бокового меню: новые вкладки (Серверы, Скриншоты, Консоль) добавляются одной записью.
+// Единый реестр разделов и бокового меню: новые вкладки (Серверы, Консоль и т.д.) добавляются одной записью.
 export const ROUTES: RouteDef[] = [
   {
     id: "House",
     label: "Главная",
     icon: "House",
     shortcut: "Alt+1",
-    description: "Быстрый запуск и недавние сборки",
+    description: "Hero-запуск и обзор лаунчера",
   },
   {
     id: "Boxes",
@@ -47,18 +48,25 @@ export const ROUTES: RouteDef[] = [
     description: "Локальный 2D/3D-редактор скинов 64×64",
   },
   {
+    id: "Camera",
+    label: "Скриншоты",
+    icon: "Camera",
+    shortcut: "Alt+5",
+    description: "Галерея снимков экрана из всех сборок",
+  },
+  {
     id: "Users",
     label: "Аккаунты",
     icon: "Users",
-    shortcut: "Alt+5",
+    shortcut: "Alt+6",
     description: "Локальные профили, Microsoft и Ely.by",
   },
   {
     id: "Settings",
     label: "Настройки",
     icon: "Settings",
-    shortcut: "Alt+6",
-    description: "Тема, память, Java, трей и обновления",
+    shortcut: "Alt+7",
+    description: "Тема, память, Java, трей и Discord RPC",
   },
 ];
 

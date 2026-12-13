@@ -6,14 +6,17 @@
 
 - `src/main.ts` — главный процесс Electron:
   - Безрамочное главное окно (`frame: false`) с IPC `shd-win` и кастомное тёмное popup-окно системного трея (`#tray`, IPC `shd-tray-action`), настраиваемое поведение при закрытии (`closeAction`) и при запуске игры (`launchAction`: сворачивать / оставлять / закрывать с отсоединением процесса).
-  - Регистрация локальной схемы `shd-local://bg/<file>` для безопасной загрузки пользовательского фона из `userData/backgrounds/`.
+  - Регистрация локальной схемы `shd-local://` (`bg/`, `cover/`, `shot/`) для безопасной загрузки фона, обложек сборок и скриншотов из `instances/*/screenshots/`.
+  - Стриминг живой консоли запуска (`consoleBuffer`, `clearConsole`, `console-line`), управление скриншотами (`screenshots`, `copyScreenshot`, `revealScreenshot`, `deleteScreenshot`), выбор обложек сборок (`pickPackCover`, `clearPackCover`) и копирование очищенного краш-отчёта (`copyCrashReport`).
+  - Интеграция с `DiscordPresence` (`src/discord.ts`) через Windows Named Pipe без сторонних библиотек.
   - IPC-шлюзы `shd` и `shd-cancel` с проверкой `senderFrame` и `entry` URL.
   - Очередь загрузок (`enqueue`, `retryQueue`, `clearQueue`) с поддержкой отмены активного дочернего процесса Python (`taskkill /T /F` на Windows).
   - Управление сборками (`library.json` с миграцией `normalizeState`), резервными копиями миров (`backups/<packId>/<timestamp>/` + `backup-meta.json`, лимит хранения с защитой единственной копии), управлением мирами (`worlds`, `openWorld`, `deleteWorld`), историей запусков, игровым временем и подсчётом места на диске.
   - Диагностика вылетов (`analyzeCrash`, `sanitizeReport`) и явные состояния автообновлений через `electron-updater`.
-- `src/preload.ts` — минимальный `contextBridge` (`call`, `cancel`, `winControl`, `trayAction`, `progress`, `queue`, `onWindowState`, `onPlayingState`, `onTraySync`) без доступа к Node.js из renderer.
-- `src/ui.ts`, `src/ui/` (`tokens.css`, `icons.ts`, `routes.ts`, `components.ts`, `store.ts`, `pages/*.ts`), `src/style.css`, `src/i18n.ts` — модульный интерфейс без внешних фреймворков:
-  - Реестр разделов и бокового меню в `src/ui/routes.ts`, переиспользуемые UI-компоненты на CSS-переменных, палитра быстрых команд (`Ctrl+K`), контекстное меню ПКМ и всплывающий виджет загрузок.
+- `src/preload.ts` — минимальный `contextBridge` (`call`, `cancel`, `winControl`, `trayAction`, `progress`, `queue`, `onWindowState`, `onPlayingState`, `onTraySync`, `onNavigate`, `onConsoleLine`) без доступа к Node.js из renderer.
+- `src/ui.ts`, `src/ui/` (`tokens.css`, `icons.ts`, `motion.ts`, `routes.ts`, `components.ts`, `store.ts`, `pages/*.ts`), `src/style.css`, `src/i18n.ts` — модульный интерфейс без внешних фреймворков:
+  - Реестр разделов и бокового меню в `src/ui/routes.ts` (`Alt+1..7`), переиспользуемые UI-компоненты на CSS-переменных, палитра быстрых команд (`Ctrl+K`), Account Switcher в шапке, Живая консоль `>_`, лайтбокс скриншотов, контекстное меню ПКМ и всплывающий виджет загрузок.
+  - Motion System в `src/ui/motion.ts` (`Cursor Spotlight`, `Sliding Pill` для сайдбара и вкладок, `Stagger`, crossfade Hero).
   - Словарь `ru` в `src/i18n.ts` для будущего перевода.
   - 4 темы (`night`, `lagoon`, `graphite`, `obsidian`), настройка акцента, пользовательский фон, отключаемые анимации и режим для слабых ПК (`lowSpec`), автосохранение настроек.
   - 3-колоночная студия скинов на базе `skinview3d` с поддержкой основного и внешнего слоёв.

@@ -4,6 +4,12 @@ const { _electron } = require("playwright"),
   path = require("path"),
   assert = require("node:assert/strict");
 
+// Минимальный валидный 1x1 PNG для теста галереи скриншотов
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
 (async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "shd-test-"));
   let app;
@@ -31,16 +37,38 @@ const { _electron } = require("playwright"),
     const check = async (text) =>
       w.getByText(text, { exact: true }).first().waitFor();
 
-    // Стартовый экран (Главный Hero и frameless titlebar)
+    // Стартовый экран: увеличенный Hero + Обзор лаунчера + frameless titlebar
     await check("Твой мир — твои правила");
+    await check("Обзор лаунчера");
+    const heroBox = await w.locator(".home-hero").boundingBox();
+    assert(heroBox && heroBox.height >= 350, "Hero-баннер должен быть увеличен: " + heroBox?.height);
     await w.locator('[data-win="minimize"]').waitFor();
     await w.locator('[data-win="close"]').waitFor();
 
-    // Профиль и отмена входа Ely.by (не блокирует интерфейс при закрытии браузера)
+    // Empty State в Моих сборках (3 стилизованные карточки)
+    await click("nav:Boxes");
+    await check("Создать с нуля");
+    await check("Выбрать в каталоге");
+    await check("Импортировать архив");
+
+    // Профили + отмена входа Ely.by + Account Switcher Popover в шапке
     await click("nav:Users");
     await w.fill("#nickname", "Test_Profile");
     await click("offline");
     await check("Test_Profile");
+
+    await w.fill("#nickname", "Second_Player");
+    await click("offline");
+    await check("Second_Player");
+
+    await click("toggleAccountPopover");
+    await w.locator("#account-popover").waitFor();
+    await w.locator('#account-popover [data-cmd^="switchAccount:local:test_profile"]').click();
+    await idle();
+    await w.waitForFunction(
+      () => document.querySelector(".tb-user")?.textContent?.includes("Test_Profile"),
+    );
+
     await app.evaluate(({ shell }) => {
       shell.openExternal = async () => {};
     });
@@ -50,17 +78,20 @@ const { _electron } = require("playwright"),
     await w.locator("dialog").waitFor({ state: "hidden" });
     await idle();
 
-    // Настройки: подключения, автосохранение тем, low-spec, трей, хранилище
+    // Настройки: подключения, автосохранение тем, low-spec, трей, Discord RPC, хранилище
     await click("nav:Settings");
     await w.getByText("Расширенные ключи и канал обновлений").click();
     await click("providersDialog");
     await w.locator("#SHD_CF_KEY").waitFor();
+    await w.locator("#SHD_DISCORD_ID").waitFor();
     assert.equal(
       await w.locator("#SHD_CF_KEY").getAttribute("type"),
       "password",
     );
     await click("cancel");
 
+    await w.uncheck("#set-discordRpc");
+    await idle();
     await w.selectOption("#set-theme", "obsidian");
     await w.waitForFunction(
       () => document.documentElement.getAttribute("data-theme") === "obsidian",
@@ -115,12 +146,24 @@ const { _electron } = require("playwright"),
     );
     const game = path.join(home, "instances", db.current),
       saves = path.join(game, "saves"),
-      world = path.join(saves, "Test");
+      world = path.join(saves, "Test"),
+      shotsDir = path.join(game, "screenshots");
     fs.mkdirSync(world, { recursive: true });
+    fs.mkdirSync(shotsDir, { recursive: true });
     fs.writeFileSync(path.join(world, "level.dat"), "snapshot 1");
     fs.writeFileSync(path.join(game, "mods", "example.jar"), "test");
+    fs.writeFileSync(path.join(shotsDir, "2026-12-14_test.png"), TINY_PNG);
+
+    // Вкладка Скриншоты и полноэкранный лайтбокс
+    await click("nav:Camera");
+    await check("Мир №1");
+    await click("openShot:0");
+    await w.locator("#lightbox-layer").waitFor();
+    await w.keyboard.press("Escape");
+    await w.locator("#lightbox-layer").waitFor({ state: "hidden" });
 
     // Вкладка Миры и Моды (переключатель вкл/выкл)
+    await click("nav:Boxes");
     await click("dir:worlds");
     await check("Test");
     await click("dir:mods");
@@ -197,6 +240,12 @@ const { _electron } = require("playwright"),
     );
     assert(fs.existsSync(path.join(cloned, "mods", "example.jar.disabled")));
     assert.deepEqual(fs.readdirSync(path.join(cloned, "saves")), []);
+
+    // Живая консоль >_
+    await click("toggleConsole");
+    await w.locator("#console-drawer").waitFor();
+    await click("closeConsole");
+    await w.locator("#console-drawer").waitFor({ state: "hidden" });
 
     // Быстрая палитра команд Ctrl+K
     await w.keyboard.press("Control+k");

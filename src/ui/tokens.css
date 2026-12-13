@@ -6,9 +6,13 @@
   --bg-elev: #0f121d;
   --surface: #141826;
   --surface-hover: #1b2033;
-  --surface-soft: rgba(20, 24, 38, 0.78);
+  --surface-soft: rgba(20, 24, 38, 0.72);
+  --glass: rgba(18, 22, 34, 0.64);
+  --glass-strong: rgba(15, 18, 29, 0.86);
+  --glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   --border: rgba(255, 255, 255, 0.06);
-  --border-strong: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --text: #f3f5ff;
   --mut: #9298b3;
   --ok: #5be0a8;

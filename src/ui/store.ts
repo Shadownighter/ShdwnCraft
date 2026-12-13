@@ -18,6 +18,7 @@ export type QueueItem = {
   source: string;
   key: string;
   packId?: string;
+  cover?: string;
   status: "pending" | "running" | "done" | "error";
   error?: string;
 };
@@ -28,6 +29,21 @@ export type WorldEntry = {
   updatedAt: string;
 };
 
+export type ScreenshotEntry = {
+  packId: string;
+  packName: string;
+  file: string;
+  url: string;
+  sizeBytes: number;
+  mtime: string;
+};
+
+export type ConsoleEntry = {
+  time: string;
+  level: "info" | "warn" | "error";
+  text: string;
+};
+
 export type StorageInfo = {
   gameBytes: number;
   backupsBytes: number;
@@ -36,13 +52,15 @@ export type StorageInfo = {
 };
 
 export type AppState = Omit<State, "packs"> & {
-  packs: (Pack & { recommended: number })[];
+  packs: (Pack & { recommended: number; modCount?: number })[];
   mb: number;
   version: string;
   ms: boolean;
   ely: boolean;
   cf: boolean;
   releases: boolean;
+  discordConfigured?: boolean;
+  recentScreenshots?: ScreenshotEntry[];
   playing: boolean;
   updateState: {
     status: string;
@@ -74,6 +92,9 @@ export const store = {
   packTab: "mods" as "mods" | "resourcepacks" | "shaderpacks" | "worlds",
   items: [] as string[],
   worlds: [] as WorldEntry[],
+  screenshots: [] as ScreenshotEntry[],
+  screenshotFilter: "",
+  lightboxIndex: -1,
   fileQuery: "",
   hasRollback: false,
   storage: null as StorageInfo | null,
@@ -85,7 +106,14 @@ export const store = {
   maximized: false,
   online: navigator.onLine,
   popoverOpen: false,
+  accountPopoverOpen: false,
+  consoleOpen: false,
+  consoleFilter: "all" as "all" | "warn" | "error",
+  consoleQuery: "",
+  consoleLines: [] as ConsoleEntry[],
   cmdOpen: false,
+  heroBgUrl: "./hero.jpg",
+  heroPrevBgUrl: "",
   lastProgress: { text: "" } as ProgressPayload,
   queue: [] as QueueItem[],
   filter: {
@@ -105,4 +133,14 @@ export function currentPack() {
 
 export function currentUser() {
   return store.state?.users.find((u) => u.id === store.state.active);
+}
+
+export function packCoverUrl(p?: Pack | null): string {
+  const c = p?.cover?.trim();
+  if (!c) return "./hero.jpg";
+  if (c.startsWith("https://")) return c;
+  if (/^cover-[a-zA-Z0-9._-]+$/i.test(c)) {
+    return `shd-local://cover/${encodeURIComponent(c)}`;
+  }
+  return "./hero.jpg";
 }

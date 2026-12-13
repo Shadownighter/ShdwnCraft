@@ -517,10 +517,21 @@ def game(d):
             cwd=folder,
             env=clean,
             stdin=subprocess.DEVNULL,
-            stdout=log_file,
+            stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf8",
+            errors="replace",
+            bufsize=1,
         ) as proc:
             event(playing=True)
+            if proc.stdout:
+                for raw_line in proc.stdout:
+                    log_file.write(raw_line)
+                    log_file.flush()
+                    cleaned = raw_line.rstrip("\r\n")
+                    if cleaned:
+                        event(console=cleaned[:1000])
             rc = proc.wait()
     if rc != 0:
         event(crash={"exitCode": rc, "log": _read_crash_tail(folder)})

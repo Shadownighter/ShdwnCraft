@@ -20,6 +20,22 @@ const CATEGORIES: {
   { id: "worldgen", label: "Исследование", ico: "Compass", color: "#a3e635" },
 ];
 
+function safeThumbSrc(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const v = raw.trim();
+  return /^https:\/\/.+/i.test(v) ? v : "";
+}
+
+function monogram(name: unknown): string {
+  const words = String(name || "SC")
+    .replace(/[^A-Za-zА-Яа-я0-9 ]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+  return (words[0]?.slice(0, 2) || "SC").toUpperCase();
+}
+
 export function renderCatalog(): string {
   const st = store.state;
   const p = currentPack();
@@ -53,11 +69,13 @@ export function renderCatalog(): string {
         <div class="cat-hero-thumbs">
           ${store.featured
             .slice(0, 8)
-            .map(
-              (item, idx) => `<button type="button" data-cmd="featPick:${idx}" class="cat-thumb-btn ${idx === store.featuredIndex ? "is-active" : ""}" title="${esc(item.name)}">
-                ${item.image ? `<img src="${esc(item.image)}" alt="">` : icon("PackageOpen", 18)}
-              </button>`,
-            )
+            .map((item, idx) => {
+              const src = safeThumbSrc(item.image) || safeThumbSrc(item.gallery);
+              return `<button type="button" data-cmd="featPick:${idx}" class="cat-thumb-btn ${idx === store.featuredIndex ? "is-active" : ""}" title="${esc(item.name)}">
+                <span class="cat-thumb-fallback">${esc(monogram(item.name))}</span>
+                ${src ? `<img class="fallback-img" src="${esc(src)}" alt="">` : ""}
+              </button>`;
+            })
             .join("")}
         </div>
       </div>
@@ -75,7 +93,7 @@ export function renderCatalog(): string {
   </div>`;
 
   // Единая панель поиска, фильтров и типов контента
-  const filterRow = `<div class="ui-card stack" style="padding:12px 14px">
+  const filterRow = `<div class="ui-card spotlight stack" style="padding:12px 14px">
     <div class="split">
       ${Tabs(
         [
@@ -141,14 +159,15 @@ export function renderCatalog(): string {
   const cardsHtml = visible.length
     ? `<div class="catalog-cards">
         ${visible
-          .map((x) => {
+          .map((x, vi) => {
             const idx = store.results.indexOf(x);
             const src = x.source || f.source;
             const isFav = favSet.has(`${src}:${x.key}`);
             const cover = x.gallery || x.image || "";
             const isBlur = !x.gallery && !!x.image;
             const badgeLoaders = (x.loaders || []).slice(0, 2).map(loaderLabel);
-            return `<article class="proj-card">
+            const iconSrc = safeThumbSrc(x.image);
+            return `<article class="proj-card spotlight stagger-item" style="--i:${vi}">
               <div class="proj-cover">
                 ${cover ? `<img loading="lazy" class="${isBlur ? "is-blur" : ""}" src="${esc(cover)}" alt="">` : ""}
                 <button type="button" data-cmd="favProj:${src}:${esc(x.key)}" class="proj-heart ${isFav ? "is-fav" : ""}" title="В избранное">${icon("Heart", 15)}</button>
@@ -159,7 +178,10 @@ export function renderCatalog(): string {
               </div>
               <div class="proj-body">
                 <div class="row" style="gap:10px;flex-wrap:nowrap">
-                  ${x.image ? `<img loading="lazy" class="proj-icon" src="${esc(x.image)}" alt="">` : `<span class="proj-icon" style="display:grid;place-items:center">${icon("PackageOpen", 18)}</span>`}
+                  <span class="proj-icon" style="position:relative;display:grid;place-items:center;overflow:hidden">
+                    <small style="font-weight:700;color:var(--a)">${esc(monogram(x.name))}</small>
+                    ${iconSrc ? `<img loading="lazy" class="fallback-img" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" src="${esc(iconSrc)}" alt="">` : ""}
+                  </span>
                   <div class="grow" style="min-width:0">
                     <h3 style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.name)}</h3>
                     ${x.author ? `<small>от ${esc(x.author)}</small>` : ""}

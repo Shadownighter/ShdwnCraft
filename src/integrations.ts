@@ -4,6 +4,7 @@ export const slots = [
   "SHD_ELY_SECRET",
   "SHD_CF_KEY",
   "SHD_RELEASES",
+  "SHD_DISCORD_ID",
 ] as const;
 export type Slot = (typeof slots)[number];
 export type Settings = Partial<Record<Slot, string>>;
@@ -20,6 +21,8 @@ export function checked(k: Slot, raw: string) {
     throw Error("Укажите владельца и репозиторий в виде owner/repo");
   if (k === "SHD_ELY_ID" && !/^[\w.-]{1,128}$/.test(value))
     throw Error("Проверьте идентификатор приложения Ely.by");
+  if (k === "SHD_DISCORD_ID" && !/^\d{17,20}$/.test(value))
+    throw Error("Discord Application ID должен состоять из 17–20 цифр");
   return value;
 }
 export function configure(

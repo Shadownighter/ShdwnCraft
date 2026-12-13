@@ -26,6 +26,8 @@ export type Pack = {
   jvmArgs?: string;
   windowWidth?: number;
   windowHeight?: number;
+  cover?: string;
+  accountId?: string;
 };
 
 export type User = {
@@ -65,6 +67,7 @@ export type State = {
   launchAction?: LaunchAction;
   defaultRam?: number;
   defaultJava?: string;
+  discordRpc?: boolean;
 };
 
 export const defaults: State = {
@@ -85,6 +88,7 @@ export const defaults: State = {
   launchAction: "tray",
   defaultRam: 0,
   defaultJava: "",
+  discordRpc: true,
 };
 
 export const symbol = [
@@ -112,6 +116,7 @@ export function validate(p: Pack): Pack {
   const w = p.windowWidth ?? 0;
   const h = p.windowHeight ?? 0;
   const jvm = p.jvmArgs ?? "";
+  const cover = p.cover ?? "";
   if (
     !p.name.trim() ||
     p.name.length > 60 ||
@@ -124,6 +129,10 @@ export function validate(p: Pack): Pack {
     typeof jvm !== "string" ||
     jvm.length > 500 ||
     /[\x00-\x1f\x7f]/.test(jvm) ||
+    typeof cover !== "string" ||
+    cover.length > 512 ||
+    /[\x00-\x1f\x7f]/.test(cover) ||
+    cover.includes("..") ||
     !Number.isInteger(w) ||
     (w !== 0 && (w < 640 || w > 7680)) ||
     !Number.isInteger(h) ||
@@ -175,6 +184,8 @@ export function normalizeState(raw: Record<string, unknown>): State {
         favorite: !!p.favorite,
         playTime:
           typeof p.playTime === "number" && p.playTime >= 0 ? p.playTime : 0,
+        cover: typeof p.cover === "string" ? p.cover : "",
+        accountId: typeof p.accountId === "string" ? p.accountId : "",
       }))
     : [];
   const users = Array.isArray(raw.users) ? (raw.users as User[]) : [];
@@ -215,5 +226,6 @@ export function normalizeState(raw: Record<string, unknown>): State {
     launchAction,
     defaultRam,
     defaultJava,
+    discordRpc: raw.discordRpc === undefined ? true : !!raw.discordRpc,
   };
 }

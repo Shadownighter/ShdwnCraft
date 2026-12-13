@@ -3,6 +3,7 @@ import { loaders, symbol, type Pack } from "./settings";
 import { icon } from "./ui/icons";
 import { ROUTES, routeById, type RouteId } from "./ui/routes";
 import {
+  AvatarHead,
   Button,
   Dropdown,
   Field,
@@ -19,11 +20,15 @@ import {
   currentPack,
   currentUser,
   loaderLabels,
+  packCoverUrl,
   store,
   type AppState,
+  type ConsoleEntry,
   type ProgressPayload,
   type QueueItem,
+  type ScreenshotEntry,
 } from "./ui/store";
+import { initCursorSpotlight, syncSidebarPill, syncTabPills } from "./ui/motion";
 import { renderHome } from "./ui/pages/home";
 import { renderPacks } from "./ui/pages/packs";
 import { renderCatalog } from "./ui/pages/catalog";
@@ -32,6 +37,7 @@ import {
   mountSkinStudio,
   renderSkins,
 } from "./ui/pages/skins";
+import { renderScreenshots } from "./ui/pages/screenshots";
 import { renderAccounts } from "./ui/pages/accounts";
 import { renderSettings } from "./ui/pages/settings";
 
@@ -119,6 +125,9 @@ const titlebar = $("#titlebar"),
   content = $("#content"),
   modal = $<HTMLDialogElement>("dialog"),
   popover = $("#popover-layer"),
+  accountPopover = $("#account-popover"),
+  consoleDrawer = $("#console-drawer"),
+  lightboxLayer = $("#lightbox-layer"),
   ctxMenu = $("#ctx-menu"),
   cmdPalette = $("#cmd-palette"),
   toasts = $("#toasts"),
@@ -165,9 +174,10 @@ function renderTitlebar() {
         ${icon("Download", 14)}
         ${dlLabel ? `<span>${esc(dlLabel)}</span>` : ""}
       </button>
-      <button type="button" data-cmd="nav:Users" class="tb-user" title="Профиль">
-        <span class="tb-avatar">${esc(u ? u.name[0].toUpperCase() : "?")}</span>
+      <button type="button" data-cmd="toggleAccountPopover" class="tb-user" title="Быстрое переключение аккаунта">
+        ${u ? AvatarHead(u.name, 20) : `<span class="tb-avatar">?</span>`}
         <span>${esc(u ? u.name : "Войти")}</span>
+        ${icon("ChevronDown", 12)}
       </button>
       <div class="tb-win-btns">
         <button type="button" data-win="minimize" class="tb-win-btn" title="Свернуть">${icon("Minus", 14)}</button>
@@ -235,25 +245,165 @@ function renderPopover() {
 function renderSidebar() {
   const st = store.state;
   if (!st) return;
-  sidebar.innerHTML = `
-    <div class="brand">
-      <img src="./mark.png" alt="ShdwnCraft">
-      <span>ShdwnCraft</span>
-    </div>
-    ${ROUTES.map(
-      (r) =>
-        `<button type="button" data-cmd="nav:${r.id}" class="nav-item ${r.id === store.page ? "is-active" : ""}" title="${r.shortcut}">
-          ${icon(r.icon, 17)}
-          <span>${esc(r.label)}</span>
-        </button>`,
-    ).join("")}
-    <div class="sidebar-foot">
+  const hasErr = store.consoleLines.some((x) => x.level === "error");
+  const footHtml = `
+    <div class="split">
       <div class="status-row">
         <span class="${st.playing || store.working ? "dot-busy" : "dot-ready"}"></span>
         <span>${st.playing ? "Игра запущена" : !store.online ? "Нет сети" : "Готов к запуску"}</span>
       </div>
-      <small>Версия ${esc(st.version)}</small>
+      <button type="button" data-cmd="toggleConsole" class="console-toggle-btn ${store.consoleOpen ? "is-active" : ""}" title="Живая консоль запуска (>_)">
+        ${icon("Terminal", 13)}<span>Консоль</span>${hasErr ? `<span class="console-dot-err"></span>` : ""}
+      </button>
     </div>
+    <small>Версия ${esc(st.version)}</small>
+  `;
+
+  if (!sidebar.querySelector(".nav-links")) {
+    sidebar.innerHTML = `
+      <div class="brand">
+        <img src="./mark.png" alt="ShdwnCraft">
+        <span>ShdwnCraft</span>
+      </div>
+      <div class="nav-links">
+        <span class="nav-pill" aria-hidden="true"></span>
+        ${ROUTES.map(
+          (r) =>
+            `<button type="button" data-cmd="nav:${r.id}" class="nav-item ${r.id === store.page ? "is-active" : ""}" title="${r.shortcut}">
+              ${icon(r.icon, 17)}
+              <span>${esc(r.label)}</span>
+            </button>`,
+        ).join("")}
+      </div>
+      <div class="sidebar-foot">${footHtml}</div>
+    `;
+  } else {
+    for (const btn of sidebar.querySelectorAll<HTMLElement>(".nav-item")) {
+      const id = btn.dataset.cmd?.slice(4);
+      btn.classList.toggle("is-active", id === store.page);
+    }
+    const foot = sidebar.querySelector(".sidebar-foot");
+    if (foot) foot.innerHTML = footHtml;
+  }
+  window.requestAnimationFrame(() => syncSidebarPill(sidebar));
+}
+
+function renderAccountPopover() {
+  const st = store.state;
+  const show = !!st && store.accountPopoverOpen;
+  accountPopover.hidden = !show;
+  if (!show) {
+    accountPopover.replaceChildren();
+    return;
+  }
+  const listHtml = st.users.length
+    ? st.users
+        .map(
+          (u) => `<button type="button" data-cmd="switchAccount:${esc(u.id)}" class="ctx-item">
+            ${AvatarHead(u.name, 26)}
+            <div class="grow" style="min-width:0">
+              <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(u.name)}</div>
+              <small>${esc(u.kind)}</small>
+            </div>
+            ${u.id === st.active ? icon("CheckCircle2", 15) : ""}
+          </button>`,
+        )
+        .join("")
+    : `<div style="padding:10px 12px"><small>Пока нет сохранённых профилей</small></div>`;
+
+  accountPopover.innerHTML = `
+    <div class="tray-label">Аккаунты</div>
+    ${listHtml}
+    <div class="ctx-sep"></div>
+    <button type="button" data-cmd="nav:Users" class="ctx-item">${icon("UserPlus", 15)}<span>+ Добавить аккаунт</span></button>
+  `;
+}
+
+function renderConsoleDrawer() {
+  consoleDrawer.hidden = !store.consoleOpen;
+  if (!store.consoleOpen) {
+    consoleDrawer.replaceChildren();
+    return;
+  }
+  const q = store.consoleQuery.trim().toLowerCase();
+  const visible = store.consoleLines.filter((x) => {
+    if (store.consoleFilter === "warn" && x.level !== "warn" && x.level !== "error")
+      return false;
+    if (store.consoleFilter === "error" && x.level !== "error") return false;
+    if (q && !x.text.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  consoleDrawer.innerHTML = `
+    <div class="console-head">
+      <div class="row" style="gap:8px">
+        ${icon("Terminal", 15)}
+        <strong style="font-size:13px">Живая консоль Minecraft</strong>
+        <div class="row" style="gap:4px">
+          ${Button({ cmd: "consoleFilter:all", label: "Все", active: store.consoleFilter === "all" })}
+          ${Button({ cmd: "consoleFilter:warn", label: "WARN+", active: store.consoleFilter === "warn" })}
+          ${Button({ cmd: "consoleFilter:error", label: "ERROR", active: store.consoleFilter === "error" })}
+        </div>
+      </div>
+      <div class="row" style="gap:6px">
+        <input id="console-filter" class="ui-input" style="width:180px;min-height:30px" placeholder="Поиск в логе…" value="${esc(store.consoleQuery)}">
+        ${Button({ cmd: "copyConsole", label: "Копировать", ico: "ClipboardCopy" })}
+        ${Button({ cmd: "clearConsole", label: "Очистить", ico: "Trash2", variant: "ghost" })}
+        ${Button({ cmd: "closeConsole", ico: "X", variant: "icon", title: "Скрыть консоль" })}
+      </div>
+    </div>
+    <div class="console-body" id="console-scroll">
+      ${
+        visible.length
+          ? visible
+              .map(
+                (l) => `<div class="console-line is-${l.level}"><span class="console-time">${esc(l.time)}</span><span>${esc(l.text)}</span></div>`,
+              )
+              .join("")
+          : `<small>Ожидание вывода запуска Minecraft…</small>`
+      }
+    </div>
+  `;
+  const sc = document.querySelector("#console-scroll");
+  if (sc) sc.scrollTop = sc.scrollHeight;
+}
+
+function getLightboxList(): ScreenshotEntry[] {
+  if (store.page === "House") return store.state?.recentScreenshots || [];
+  return store.screenshotFilter
+    ? store.screenshots.filter((s) => s.packId === store.screenshotFilter)
+    : store.screenshots;
+}
+
+function renderLightbox() {
+  const list = getLightboxList();
+  const idx = store.lightboxIndex;
+  const item = idx >= 0 && idx < list.length ? list[idx] : null;
+  lightboxLayer.hidden = !item;
+  if (!item) {
+    lightboxLayer.replaceChildren();
+    return;
+  }
+  lightboxLayer.innerHTML = `
+    <div class="split">
+      <div class="row" style="gap:10px">
+        <span class="tag is-accent">${esc(item.packName)}</span>
+        <strong style="font-size:14px">${esc(item.file)}</strong>
+        <small>${esc(fmtDate(item.mtime))} · ${fmtBytes(item.sizeBytes)}</small>
+      </div>
+      <div class="row" style="gap:8px">
+        ${Button({ cmd: `copyShot:${idx}`, label: "Копировать в буфер", ico: "Copy" })}
+        ${Button({ cmd: `revealShot:${idx}`, label: "Открыть в проводнике", ico: "FolderOpen" })}
+        ${Button({ cmd: `deleteShot:${idx}`, label: "Удалить", ico: "Trash2", variant: "danger" })}
+        ${Button({ cmd: "closeLightbox", ico: "X", variant: "icon", title: "Закрыть (Esc)" })}
+      </div>
+    </div>
+    <div class="lightbox-stage">
+      ${Button({ cmd: "stepLightbox:-1", ico: "ChevronLeft", variant: "icon", disabled: idx <= 0, title: "Предыдущий (←)" })}
+      <img src="${esc(item.url)}" alt="${esc(item.file)}">
+      ${Button({ cmd: "stepLightbox:1", ico: "ChevronRight", variant: "icon", disabled: idx >= list.length - 1, title: "Следующий (→)" })}
+    </div>
+    <div style="text-align:center"><small>${idx + 1} / ${list.length}</small></div>
   `;
 }
 
@@ -277,6 +427,7 @@ function renderCommandPalette(query = "") {
     })),
     { label: "Создать новую сборку", hint: "Действие", cmd: "new" },
     { label: "Импортировать сборку (.mrpack / .zip / .shdwn)", hint: "Действие", cmd: "inspectImport" },
+    { label: "Открыть живую консоль (>_)", hint: "Отладка", cmd: "toggleConsole" },
     { label: "Проверить обновления ShdwnCraft", hint: "Настройки", cmd: "updateCheck" },
   ].filter(
     (x) =>
@@ -325,9 +476,9 @@ function showCrashModal(report: {
     }
     <div class="ui-card stack" style="padding:14px">
       <strong>Что можно сделать</strong>
-      <ul style="margin:0;padding-left:18px;color:var(--mut);display:grid;gap:6px">
+      <ol style="margin:0;padding-left:18px;color:var(--mut);display:grid;gap:6px">
         ${report.suggestions.map((s) => `<li>${esc(s)}</li>`).join("")}
-      </ul>
+      </ol>
     </div>
     ${
       report.rawTail
@@ -336,8 +487,9 @@ function showCrashModal(report: {
     }
     <div class="split">
       <div class="row">
+        ${Button({ cmd: "copyCrashReport", label: "Скопировать чистый отчёт", ico: "ClipboardCopy" })}
         ${Button({ cmd: "open:logs", label: "Папка logs", ico: "FolderOpen" })}
-        ${Button({ cmd: "exportDiagnostics", label: "Экспорт отчёта", ico: "FileText" })}
+        ${Button({ cmd: "exportDiagnostics", label: "В файл", ico: "FileText" })}
       </div>
       ${Button({ cmd: "cancel", label: "Закрыть", variant: "primary" })}
     </div>
@@ -393,20 +545,43 @@ async function render() {
     }
   }
 
+  if (store.page === "Camera") {
+    store.screenshots = await call("screenshots", {
+      packId: store.screenshotFilter,
+    });
+  }
+
+  const nextHeroBg = packCoverUrl(p);
+  if (store.heroBgUrl !== nextHeroBg) {
+    store.heroPrevBgUrl = store.heroBgUrl;
+    store.heroBgUrl = nextHeroBg;
+  }
+
   renderTitlebar();
   renderSidebar();
   renderPopover();
+  renderAccountPopover();
+  renderConsoleDrawer();
 
   let html = "";
   if (store.page === "House") html = renderHome();
   else if (store.page === "Boxes") html = renderPacks();
   else if (store.page === "Compass") html = renderCatalog();
   else if (store.page === "Shirt") html = renderSkins();
+  else if (store.page === "Camera") html = renderScreenshots();
   else if (store.page === "Users") html = renderAccounts();
   else if (store.page === "Settings") html = renderSettings();
 
   content.innerHTML = `<div class="page-enter">${html}</div>`;
+  syncTabPills(content);
+  if (store.page === "House" && store.heroPrevBgUrl) {
+    window.setTimeout(() => {
+      store.heroPrevBgUrl = "";
+      document.querySelector(".home-hero-bg.is-prev")?.remove();
+    }, 520);
+  }
   if (store.page === "Shirt") mountSkinStudio((m) => notify(m, "error"));
+  if (store.lightboxIndex >= 0) renderLightbox();
 
   splash.classList.add("hide");
   window.setTimeout(() => (splash.hidden = true), 260);
@@ -464,8 +639,29 @@ async function editPackModal(p?: Pack & { recommended?: number }) {
     </div>
     <div id="loader-picks" class="row" style="gap:6px"></div>
     <details>
-      <summary style="cursor:pointer;font-size:12.5px;color:var(--mut)">Java, память и параметры окна</summary>
+      <summary style="cursor:pointer;font-size:12.5px;color:var(--mut)">Аккаунт, обложка, Java, RAM и параметры окна</summary>
       <div class="stack" style="margin-top:12px">
+        ${Field(
+          "Аккаунт для запуска",
+          Dropdown(
+            "packAccount",
+            {
+              "": "По умолчанию (активный в шапке)",
+              ...Object.fromEntries(
+                store.state.users.map((u) => [u.id, `${u.name} (${u.kind})`]),
+              ),
+            },
+            p?.accountId || "",
+          ),
+        )}
+        ${
+          p
+            ? `<div class="row" style="gap:8px">
+                ${Button({ cmd: "pickPackCover", label: p.cover ? "Сменить обложку Hero" : "Выбрать обложку Hero", ico: "Camera" })}
+                ${p.cover ? Button({ cmd: "clearPackCover", label: "Сбросить обложку", ico: "ImageOff", variant: "ghost" }) : ""}
+              </div>`
+            : ""
+        }
         ${Field(`RAM, МБ (0 = авто ${p ? "· реком. " + p.recommended + " МБ" : ""})`, `<input type="number" class="ui-input" min="0" max="${store.state.mb}" id="ram" value="${p?.ram || 0}">`)}
         <input id="java" class="ui-input" readonly value="${esc(p?.java)}" placeholder="Java автоматически (подбор Mojang)">
         <div class="row">${Button({ cmd: "pickJava", label: "Указать java.exe" })}${Button({ cmd: "auto", label: "Авто", variant: "ghost" })}</div>
@@ -555,6 +751,7 @@ async function saveAutoSettings(showToast = true) {
     closeAction: val("set-closeAction"),
     launchAction: val("set-launchAction"),
     defaultRam: Number(val("set-ram") || 0),
+    discordRpc: $<HTMLInputElement>("#set-discordRpc")?.checked ?? true,
   };
   await call("saveSettings", payload);
   await render();
@@ -588,24 +785,78 @@ async function act(code: string) {
       return;
     }
     case "nav":
+      store.accountPopoverOpen = false;
       store.page = arg as RouteId;
       content.scrollTop = 0;
       break;
+    case "switchAccount":
+      store.accountPopoverOpen = false;
+      await call("account", arg);
+      message = "Аккаунт переключён";
+      break;
+    case "pickPackCover":
+      if (modal.open) modal.close();
+      message = await call("pickPackCover", arg || undefined);
+      break;
+    case "clearPackCover":
+      if (modal.open) modal.close();
+      message = await call("clearPackCover", arg || undefined);
+      break;
+    case "copyCrashReport":
+      message = await call("copyCrashReport");
+      notify(message, "success");
+      return;
+    case "showLastCrash":
+      if (store.state.lastCrash?.report) showCrashModal(store.state.lastCrash.report);
+      return;
+    case "refreshShots":
+      store.screenshots = await call("screenshots", {
+        packId: store.screenshotFilter,
+      });
+      break;
+    case "copyShot": {
+      const s = getLightboxList()[Number(arg)];
+      if (s) {
+        message = await call("copyScreenshot", { packId: s.packId, file: s.file });
+        notify(message, "success");
+      }
+      return;
+    }
+    case "revealShot": {
+      const s = getLightboxList()[Number(arg)];
+      if (s) await call("revealScreenshot", { packId: s.packId, file: s.file });
+      return;
+    }
+    case "deleteShot": {
+      const s = getLightboxList()[Number(arg)];
+      if (s) {
+        message = await call("deleteScreenshot", { packId: s.packId, file: s.file });
+        store.lightboxIndex = -1;
+        renderLightbox();
+      }
+      break;
+    }
     case "choose":
       await call("select", arg);
       store.fileQuery = "";
       if (store.page !== "Compass" && store.page !== "House")
         store.page = "Boxes";
       break;
-    case "quickPlay":
+    case "quickPlay": {
       await call("select", arg);
-      if (!store.state.active) {
+      const pk = currentPack();
+      const hasUser = !!(
+        (pk?.accountId && store.state.users.some((u) => u.id === pk.accountId)) ||
+        store.state.active
+      );
+      if (!hasUser) {
         store.page = "Users";
         notify("Сначала выберите или создайте профиль", "info");
         break;
       }
       message = await call("play");
       break;
+    }
     case "favPack":
       message = await call("toggleFavoritePack", arg);
       break;
@@ -631,6 +882,7 @@ async function act(code: string) {
         type: "modpack",
         key: item.key,
         name: item.name,
+        cover: item.gallery || item.image || "",
       });
       if (modal.open) modal.close();
       store.popoverOpen = true;
@@ -719,6 +971,7 @@ async function act(code: string) {
         jvmArgs: val("jvmArgs"),
         windowWidth: val("winW"),
         windowHeight: val("winH"),
+        accountId: val("packAccount"),
       });
       modal.close();
       store.page = "Boxes";
@@ -786,6 +1039,10 @@ async function act(code: string) {
         key: item.key,
         name: item.name,
         packId: p?.id,
+        cover:
+          store.filter.type === "modpack"
+            ? item.gallery || item.image || ""
+            : undefined,
       });
       if (modal.open) modal.close();
       if (message) {
@@ -916,13 +1173,19 @@ async function act(code: string) {
     case "deleteWorld":
       message = await call("deleteWorld", arg);
       break;
-    case "play":
-      if (!store.state.active) {
+    case "play": {
+      const pk = currentPack();
+      const hasUser = !!(
+        (pk?.accountId && store.state.users.some((u) => u.id === pk.accountId)) ||
+        store.state.active
+      );
+      if (!hasUser) {
         store.page = "Users";
         break;
       }
       message = await call("play");
       break;
+    }
     case "offline":
       message = await call("offline", val("nickname"));
       break;
@@ -1005,6 +1268,7 @@ async function act(code: string) {
       <div class="row">${Field("Ely.by · Client ID", blank("SHD_ELY_ID"))}${Field("Ely.by · секрет (только для веб-клиента)", blank("SHD_ELY_SECRET", true))}</div>
       ${Field("CurseForge · ключ API", blank("SHD_CF_KEY", true))}
       ${Field("GitHub Releases · owner/repo", blank("SHD_RELEASES"))}
+      ${Field("Discord · Application ID (для Rich Presence)", blank("SHD_DISCORD_ID"))}
       <small id="error" class="danger"></small><div class="split">${Button({ cmd: "clearProviders", label: "Сбросить", variant: "danger" })}<div class="row">${Button({ cmd: "cancel", label: "Отмена" })}${Button({ cmd: "providers", label: "Сохранить", ico: "Save", variant: "primary" })}</div></div></div>`;
       modal.showModal();
       return;
@@ -1147,6 +1411,27 @@ api.onNavigate?.((page: RouteId) => {
   void run(render);
 });
 
+api.onConsoleLine?.((entry: ConsoleEntry) => {
+  store.consoleLines.push(entry);
+  if (store.consoleLines.length > 1000) {
+    store.consoleLines = store.consoleLines.slice(-1000);
+  }
+  if (store.consoleOpen) renderConsoleDrawer();
+  else renderSidebar();
+});
+
+// Автоскрытие сломанных внешних иконок на фоллбэк без inline onerror (строгий CSP)
+document.addEventListener(
+  "error",
+  (e) => {
+    const el = e.target as HTMLElement;
+    if (el?.tagName === "IMG" && el.classList.contains("fallback-img")) {
+      el.style.display = "none";
+    }
+  },
+  true,
+);
+
 modal.addEventListener("cancel", () => {
   if (authWaiting) void api.cancel();
 });
@@ -1176,12 +1461,24 @@ document.addEventListener("click", (e) => {
     store.popoverOpen = false;
     renderPopover();
   }
+  if (
+    store.accountPopoverOpen &&
+    !target.closest("#account-popover") &&
+    !target.closest("[data-cmd='toggleAccountPopover']")
+  ) {
+    store.accountPopoverOpen = false;
+    renderAccountPopover();
+  }
   if (store.cmdOpen && target === cmdPalette) {
     store.cmdOpen = false;
     renderCommandPalette();
     return;
   }
   const cmdId = target.closest<HTMLElement>("[data-cmd]")?.dataset.cmd;
+  if (!cmdId) return;
+  const [cName, ...cRest] = cmdId.split(":");
+  const cArg = cRest.join(":");
+
   if (cmdId === "cancelOp") {
     void api.cancel();
     if (authWaiting && modal.open) modal.close();
@@ -1189,8 +1486,77 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (cmdId === "togglePopover") {
+    store.accountPopoverOpen = false;
+    renderAccountPopover();
     store.popoverOpen = !store.popoverOpen;
     renderPopover();
+    return;
+  }
+  if (cmdId === "toggleAccountPopover") {
+    store.popoverOpen = false;
+    renderPopover();
+    store.accountPopoverOpen = !store.accountPopoverOpen;
+    renderAccountPopover();
+    return;
+  }
+  if (cmdId === "toggleConsole" || cmdId === "closeConsole") {
+    store.consoleOpen = cmdId === "toggleConsole" ? !store.consoleOpen : false;
+    if (store.consoleOpen && !store.consoleLines.length) {
+      void api.call("consoleBuffer").then((res: any) => {
+        if (Array.isArray(res?.value) && !store.consoleLines.length) {
+          store.consoleLines = res.value;
+        }
+        renderConsoleDrawer();
+      });
+    } else {
+      renderConsoleDrawer();
+    }
+    renderSidebar();
+    return;
+  }
+  if (cName === "consoleFilter") {
+    store.consoleFilter = cArg as typeof store.consoleFilter;
+    renderConsoleDrawer();
+    return;
+  }
+  if (cmdId === "clearConsole") {
+    store.consoleLines = [];
+    void api.call("clearConsole");
+    renderConsoleDrawer();
+    renderSidebar();
+    return;
+  }
+  if (cmdId === "copyConsole") {
+    const txt = store.consoleLines.map((l) => `[${l.time}] ${l.text}`).join("\n");
+    if (txt) {
+      void navigator.clipboard?.writeText(txt);
+      notify("Лог консоли скопирован", "success");
+    } else {
+      notify("Консоль пока пуста", "info");
+    }
+    return;
+  }
+  if (cmdId === "copyCrashReport") {
+    void call("copyCrashReport").then((m) => notify(m, "success"));
+    return;
+  }
+  if (cName === "openShot" || cName === "openOverviewShot") {
+    store.lightboxIndex = Number(cArg) || 0;
+    renderLightbox();
+    return;
+  }
+  if (cmdId === "closeLightbox") {
+    store.lightboxIndex = -1;
+    renderLightbox();
+    return;
+  }
+  if (cName === "stepLightbox") {
+    const list = getLightboxList();
+    const nextIdx = store.lightboxIndex + Number(cArg || 0);
+    if (nextIdx >= 0 && nextIdx < list.length) {
+      store.lightboxIndex = nextIdx;
+      renderLightbox();
+    }
     return;
   }
   if (cmdId === "openCmd") {
@@ -1203,7 +1569,7 @@ document.addEventListener("click", (e) => {
     modal.close();
     return;
   }
-  if (cmdId) void run(() => act(cmdId));
+  void run(() => act(cmdId));
 });
 
 // Контекстное меню ПКМ по карточкам сборок
@@ -1230,6 +1596,10 @@ document.addEventListener("change", (e) => {
   const t = e.target as HTMLInputElement;
   if (t.id === "choose" || t.id === "hero-choose")
     void run(() => act("choose:" + t.value));
+  if (t.id === "shot-filter") {
+    store.screenshotFilter = t.value;
+    void run(() => act("refreshShots"));
+  }
   if (t.id === "source" || t.id === "sort") void run(() => act(t.id));
   if (t.classList.contains("auto-setting") || t.dataset.change === "auto-setting") {
     void run(() => saveAutoSettings(true));
@@ -1245,6 +1615,15 @@ document.addEventListener("input", (e) => {
   }
   if (t.id === "cmd-input") {
     renderCommandPalette(t.value);
+  }
+  if (t.id === "console-filter") {
+    store.consoleQuery = t.value;
+    renderConsoleDrawer();
+    const el = document.querySelector<HTMLInputElement>("#console-filter");
+    if (el) {
+      el.focus();
+      el.setSelectionRange(store.consoleQuery.length, store.consoleQuery.length);
+    }
   }
   if (t.id === "file-filter") {
     store.fileQuery = t.value;
@@ -1265,10 +1644,31 @@ document.addEventListener("keydown", (e) => {
     renderCommandPalette();
     return;
   }
+  if (store.lightboxIndex >= 0) {
+    if (e.key === "Escape") {
+      store.lightboxIndex = -1;
+      renderLightbox();
+      return;
+    }
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      const list = getLightboxList();
+      const nextIdx = store.lightboxIndex + (e.key === "ArrowLeft" ? -1 : 1);
+      if (nextIdx >= 0 && nextIdx < list.length) {
+        store.lightboxIndex = nextIdx;
+        renderLightbox();
+      }
+      return;
+    }
+  }
   if (e.key === "Escape") {
     if (store.cmdOpen) {
       store.cmdOpen = false;
       renderCommandPalette();
+      return;
+    }
+    if (store.accountPopoverOpen) {
+      store.accountPopoverOpen = false;
+      renderAccountPopover();
       return;
     }
     if (!ctxMenu.hidden) {
@@ -1289,7 +1689,7 @@ document.addEventListener("keydown", (e) => {
       );
     }
   }
-  if (e.altKey && /^[1-6]$/.test(e.key)) {
+  if (e.altKey && /^[1-7]$/.test(e.key)) {
     const route = ROUTES[Number(e.key) - 1];
     if (route) {
       e.preventDefault();
@@ -1308,6 +1708,7 @@ window.addEventListener("offline", () => {
   void render();
 });
 
+initCursorSpotlight();
 void run(render);
 
 }

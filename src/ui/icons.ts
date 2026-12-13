@@ -53,6 +53,16 @@ import {
   ExternalLink,
   Copy,
   Power,
+  Camera,
+  Terminal,
+  ChevronLeft,
+  UserPlus,
+  Gamepad2,
+  CheckCircle2,
+  Maximize2,
+  ClipboardCopy,
+  ArrowRight,
+  ImageOff,
 } from "lucide";
 
 export const icons = {
@@ -109,6 +119,16 @@ export const icons = {
   ExternalLink,
   Copy,
   Power,
+  Camera,
+  Terminal,
+  ChevronLeft,
+  UserPlus,
+  Gamepad2,
+  CheckCircle2,
+  Maximize2,
+  ClipboardCopy,
+  ArrowRight,
+  ImageOff,
 };
 
 export type IconName = keyof typeof icons;
