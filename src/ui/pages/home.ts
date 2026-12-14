@@ -1,4 +1,4 @@
-import { AvatarHead, Button, Card, Dropdown, esc, fmtDuration } from "../components";
+import { AvatarHead, Button, Card, Dropdown, PackIcon, esc, fmtDuration } from "../components";
 import { icon } from "../icons";
 import { currentPack, currentUser, loaderLabel, packCoverUrl, store } from "../store";
 
@@ -101,7 +101,7 @@ export function renderHome(): string {
               .map(
                 (x) => `<div class="recent-card ${x.id === st.current ? "is-active" : ""}" data-pack-id="${esc(x.id)}">
                   <button type="button" data-cmd="choose:${esc(x.id)}" class="row grow" style="background:none;border:0;color:inherit;text-align:left;cursor:pointer;padding:0;font:inherit">
-                    <span class="pack-badge" style="width:34px;height:34px;font-size:17px">${x.icon}</span>
+                    ${PackIcon(x, 38)}
                     <div class="grow" style="min-width:0">
                       <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.name)}</div>
                       <small>${esc(x.mc)} · ${esc(loaderLabel(x.loader))}</small>

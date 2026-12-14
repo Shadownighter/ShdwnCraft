@@ -2,6 +2,7 @@ import {
   Button,
   Card,
   Dropdown,
+  PackIcon,
   Tabs,
   esc,
   fmtBytes,
@@ -24,7 +25,7 @@ export function renderPacks(): string {
               Object.fromEntries(
                 st.packs.map((x) => [
                   x.id,
-                  `${x.favorite ? "★ " : ""}${x.icon} ${x.name}`,
+                  `${x.favorite ? "★ " : ""}${x.name} · ${x.mc}`,
                 ]),
               ),
               p.id,
@@ -67,7 +68,7 @@ export function renderPacks(): string {
     `
     <div class="split">
       <div class="row" style="gap:14px">
-        <span class="pack-badge" style="width:48px;height:48px;font-size:24px">${p.icon}</span>
+        ${PackIcon(p, 52)}
         <div class="stack" style="gap:4px">
           <div class="row" style="gap:8px">
             <h2>${esc(p.name)}</h2>
@@ -100,7 +101,7 @@ export function renderPacks(): string {
             <button type="button" data-cmd="pickPackCover" class="ctx-item">${icon("Camera", 15)}<span>Сменить обложку Hero</span></button>
             ${p.cover ? `<button type="button" data-cmd="clearPackCover" class="ctx-item">${icon("ImageOff", 15)}<span>Сбросить обложку</span></button>` : ""}
             <button type="button" data-cmd="clone" class="ctx-item">${icon("Copy", 15)}<span>Копия сборки</span></button>
-            <button type="button" data-cmd="export" class="ctx-item">${icon("ArrowUpFromLine", 15)}<span>Экспорт (.shdwn)</span></button>
+            <button type="button" data-cmd="exportModal" class="ctx-item">${icon("ArrowUpFromLine", 15)}<span>Экспорт сборки…</span></button>
             <div class="ctx-sep"></div>
             <button type="button" data-cmd="backup" class="ctx-item">${icon("Archive", 15)}<span>Сделать бэкап миров</span></button>
             <button type="button" data-cmd="restoreList" class="ctx-item">${icon("RotateCcw", 15)}<span>Восстановить миры</span></button>
@@ -186,9 +187,9 @@ export function renderPacks(): string {
       : store.items;
     bodyHtml = Card(
       `
-      <div class="stack">
+      <div class="stack" id="pack-drop-zone" data-drop-dir="${esc(store.packTab)}">
         <div class="split">
-          <small>Файлов: ${store.items.length}${q ? ` (найдено ${filtered.length})` : ""}</small>
+          <small>Файлов: ${store.items.length}${q ? ` (найдено ${filtered.length})` : ""} · Можно перетащить ${store.packTab === "mods" ? ".jar" : ".zip"} сюда</small>
           <div class="row">
             <input id="file-filter" class="ui-input" style="width:220px" placeholder="Фильтр по названию…" value="${esc(store.fileQuery)}">
             ${Button({ cmd: `open:${store.packTab}`, ico: "FolderOpen", variant: "icon", title: "Открыть папку" })}
@@ -205,18 +206,26 @@ export function renderPacks(): string {
                 .map((x, fi) => {
                   const idx = store.items.indexOf(x);
                   const off = x.endsWith(".disabled");
+                  const meta = store.packTab === "mods" ? store.modMeta[x] : undefined;
+                  const incompat = meta && meta.compatible === false;
                   return `<div class="item-row ${off ? "is-disabled" : ""} stagger-item" style="--i:${fi}">
-                    <span class="grow">${esc(x.replace(/\.disabled$/, ""))}</span>
+                    <div class="grow" style="min-width:0">
+                      <div class="row" style="gap:8px">
+                        <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.replace(/\.disabled$/, ""))}</span>
+                        ${incompat ? `<span class="tag is-warn" title="${esc(meta.reason)}">Несовместим</span>` : ""}
+                      </div>
+                      ${meta?.modName ? `<small>${esc(meta.modName)}${incompat && meta.reason ? " · " + esc(meta.reason) : ""}</small>` : ""}
+                    </div>
                     <input type="checkbox" class="ui-switch" data-cmd="toggle:${idx}" ${off ? "" : "checked"} title="${off ? "Включить" : "Отключить"}">
                     ${Button({ cmd: `trash:${idx}`, ico: "Trash2", variant: "icon", extraClass: "is-danger", title: "Удалить в корзину" })}
                   </div>`;
                 })
                 .join("")}</div>`
-            : `<p>Здесь пока пусто.</p>`
+            : `<p>Здесь пока пусто — добавьте файлы из Каталога, кнопкой «Из файла» или перетащите мышью.</p>`
         }
       </div>
     `,
-      "stagger-item",
+      "stagger-item drop-card",
       'style="--i:1"',
     );
   }

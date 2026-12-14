@@ -78,9 +78,8 @@ const TINY_PNG = Buffer.from(
     await w.locator("dialog").waitFor({ state: "hidden" });
     await idle();
 
-    // Настройки: подключения, автосохранение тем, low-spec, трей, Discord RPC, хранилище
+    // Настройки: подключения, мини-карточки тем, плотность, шрифт, RAM-пресеты, трей, Discord RPC, хранилище
     await click("nav:Settings");
-    await w.getByText("Расширенные ключи и канал обновлений").click();
     await click("providersDialog");
     await w.locator("#SHD_CF_KEY").waitFor();
     await w.locator("#SHD_DISCORD_ID").waitFor();
@@ -92,19 +91,38 @@ const TINY_PNG = Buffer.from(
 
     await w.uncheck("#set-discordRpc");
     await idle();
-    await w.selectOption("#set-theme", "obsidian");
+    await click("setTheme:obsidian");
     await w.waitForFunction(
       () => document.documentElement.getAttribute("data-theme") === "obsidian",
     );
+    await click("setDensity:compact");
+    await w.waitForFunction(
+      () => document.documentElement.getAttribute("data-density") === "compact",
+    );
+    await click("setFont:gaming");
+    await w.waitForFunction(
+      () => document.documentElement.getAttribute("data-font") === "gaming",
+    );
+    await click("setRamPreset:4096");
+    await w.getByText("4096 МБ").first().waitFor();
+    await click("setCloseAction:quit");
+    await click("setLaunchAction:keep");
+    await click("storageInfo");
+    await w.getByText(/Игра:/).first().waitFor();
+    if (process.env.SHD_SHOT_DIR) {
+      fs.mkdirSync(process.env.SHD_SHOT_DIR, { recursive: true });
+      await w.evaluate(() => {
+        const c = document.querySelector("#content");
+        if (c) c.scrollTop = 0;
+        document.querySelector("#toasts")?.replaceChildren();
+      });
+      await w.waitForTimeout(450);
+      await w.screenshot({ path: path.join(process.env.SHD_SHOT_DIR, "settings_polished.png") });
+    }
     await w.uncheck("#set-motion");
     await w.waitForSelector("body.still");
     await w.check("#set-lowSpec");
     await w.waitForSelector("body.still.low-spec");
-    await w.selectOption("#set-closeAction", "quit");
-    await w.selectOption("#set-launchAction", "keep");
-    await idle();
-    await click("storageInfo");
-    await w.getByText(/Игра:/).first().waitFor();
 
     // Редактор скинов: слои, заливка, undo, redo, 3D-рисование, ракурсы
     await click("nav:Shirt");
@@ -163,7 +181,13 @@ const TINY_PNG = Buffer.from(
 
     await click("new");
     await w.fill("#name", "Мир №1");
-    await w.selectOption("#loader", "fabric");
+    await w.locator("#pack-icon-btn").click();
+    await w.locator("#pack-icon-picker").waitFor();
+    await w.locator('[data-cmd="pickModalIconPreset:emblem:sword"]').click();
+    await w.locator('[data-cmd="pickModalLoader:fabric"]').click();
+    if (process.env.SHD_SHOT_DIR) {
+      await w.screenshot({ path: path.join(process.env.SHD_SHOT_DIR, "new_pack_modal.png") });
+    }
     await click("savePack");
     await w.locator("#choose").waitFor();
 
@@ -197,8 +221,17 @@ const TINY_PNG = Buffer.from(
     await w.locator('[data-cmd="toggle:0"][title="Включить"]').waitFor();
     assert(fs.existsSync(path.join(game, "mods", "example.jar.disabled")));
 
-    // Проверка восстановления мира из бэкапа через меню ⋯
+    // Проверка восстановления мира и нового диалога выбора экспорта через меню ⋯
     fs.writeFileSync(path.join(world, "level.dat"), "current");
+    if (process.env.SHD_SHOT_DIR) {
+      await w.screenshot({ path: path.join(process.env.SHD_SHOT_DIR, "packs_polished.png") });
+    }
+    await click("togglePackMenu");
+    await w.locator('[data-cmd="exportModal"]').click();
+    await check("Лёгкий манифест (.shdwn)");
+    await check("Полный оффлайн-архив (.zip)");
+    await click("cancel");
+
     await click("togglePackMenu");
     await click("restoreList");
     await w.locator('[data-cmd^="restore:"]').first().click();
@@ -219,7 +252,7 @@ const TINY_PNG = Buffer.from(
     // Снапшот-сборка
     await click("new");
     await w.fill("#name", "Второй мир");
-    await w.selectOption("#channel", "snapshot");
+    await click("pickModalChannel:snapshot");
     await click("savePack");
     await w.waitForSelector("#choose");
     const second = JSON.parse(

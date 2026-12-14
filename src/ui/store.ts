@@ -19,8 +19,17 @@ export type QueueItem = {
   key: string;
   packId?: string;
   cover?: string;
+  icon?: string;
+  message?: string;
   status: "pending" | "running" | "done" | "error";
   error?: string;
+};
+
+export type ModFileMeta = {
+  compatible: boolean;
+  reason: string;
+  modName?: string;
+  detectedLoaders?: string[];
 };
 
 export type WorldEntry = {
@@ -52,7 +61,7 @@ export type StorageInfo = {
 };
 
 export type AppState = Omit<State, "packs" | "users"> & {
-  packs: (Pack & { recommended: number; modCount?: number })[];
+  packs: (Pack & { recommended: number; modCount?: number; autoIconUrl?: string })[];
   users: (State["users"][number] & { skinUrl?: string; headUrl?: string })[];
   defaultSteveUrl?: string;
   defaultSteveHeadUrl?: string;
@@ -99,6 +108,8 @@ export const store = {
   screenshotFilter: "",
   lightboxIndex: -1,
   fileQuery: "",
+  modMeta: {} as Record<string, ModFileMeta>,
+  customRamOpen: false,
   hasRollback: false,
   storage: null as StorageInfo | null,
   featured: [] as any[],

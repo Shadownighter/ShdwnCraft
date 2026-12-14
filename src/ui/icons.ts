@@ -63,6 +63,16 @@ import {
   ClipboardCopy,
   ArrowRight,
   ImageOff,
+  Cog,
+  FlaskConical,
+  Orbit,
+  Box,
+  Gem,
+  Feather,
+  Hammer,
+  Flame,
+  Puzzle,
+  Sparkle,
 } from "lucide";
 
 export const icons = {
@@ -129,6 +139,16 @@ export const icons = {
   ClipboardCopy,
   ArrowRight,
   ImageOff,
+  Cog,
+  FlaskConical,
+  Orbit,
+  Box,
+  Gem,
+  Feather,
+  Hammer,
+  Flame,
+  Puzzle,
+  Sparkle,
 };
 
 export type IconName = keyof typeof icons;

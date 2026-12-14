@@ -105,6 +105,93 @@ class Test(unittest.TestCase):
         with self.assertRaises(engine.Problem):
             catalog.download("http://example.org/external", Path("unused"), {})
 
+    def test_export_light_and_full(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            f = root / "pack"
+            (f / "mods").mkdir(parents=True)
+            (f / "config").mkdir(parents=True)
+            (f / "saves" / "World1").mkdir(parents=True)
+            (f / "mods" / "local-mod.jar").write_bytes(b"jarbytes")
+            (f / "config" / "sodium.json").write_text('{"fps":true}')
+            (f / "saves" / "World1" / "level.dat").write_bytes(b"save")
+            pack = {"name": "PackX", "mc": "1.21.1", "loader": "fabric", "build": "0.16.9"}
+
+            light_out = root / "light.shdwn"
+            msg_light = catalog.export_pack(f, light_out, pack, mode="light")
+            self.assertIn("Конфигов: 1", msg_light)
+            with zipfile.ZipFile(light_out) as z:
+                names = set(z.namelist())
+                self.assertIn("overrides/config/sodium.json", names)
+                self.assertNotIn("overrides/mods/local-mod.jar", names)
+
+            dest_light = root / "dest_light"
+            dest_light.mkdir()
+            catalog.unpack(light_out, dest_light)
+            self.assertTrue((dest_light / "config" / "sodium.json").exists())
+
+            full_out = root / "full.zip"
+            msg_full = catalog.export_pack(f, full_out, pack, mode="full")
+            self.assertIn("Полный архив", msg_full)
+            dest_full = root / "dest_full"
+            dest_full.mkdir()
+            catalog.unpack(full_out, dest_full)
+            self.assertEqual((dest_full / "mods" / "local-mod.jar").read_bytes(), b"jarbytes")
+            self.assertFalse((dest_full / "saves").exists())
+
+    def test_inspect_mods_compat_and_icon(self):
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            folder = root / "inst"
+            mods = folder / "mods"
+            icons_dir = root / "icons"
+            mods.mkdir(parents=True)
+
+            with zipfile.ZipFile(mods / "create-good.jar", "w") as z:
+                z.writestr(
+                    "fabric.mod.json",
+                    json.dumps(
+                        {
+                            "id": "create",
+                            "name": "Create",
+                            "icon": "assets/create/icon.png",
+                            "depends": {"minecraft": "~1.21"},
+                        }
+                    ),
+                )
+                z.writestr("assets/create/icon.png", png_bytes)
+
+            with zipfile.ZipFile(mods / "wrong-loader.jar", "w") as z:
+                z.writestr(
+                    "META-INF/mods.toml",
+                    '[[mods]]\nmodId="someforge"\ndisplayName="Forge Mod"\n[[dependencies.someforge]]\nmodId="minecraft"\nversionRange="[1.20,1.21)"\n',
+                )
+
+            with zipfile.ZipFile(mods / "old-mc.jar", "w") as z:
+                z.writestr(
+                    "fabric.mod.json",
+                    json.dumps(
+                        {
+                            "id": "oldmod",
+                            "name": "OldMod",
+                            "depends": {"minecraft": "1.19.2"},
+                        }
+                    ),
+                )
+
+            res = catalog.inspect_mods(
+                folder,
+                icons_dir,
+                {"id": "p-123", "mc": "1.21.1", "loader": "fabric"},
+            )
+            self.assertTrue(res["files"]["create-good.jar"]["compatible"])
+            self.assertFalse(res["files"]["wrong-loader.jar"]["compatible"])
+            self.assertIn("Forge", res["files"]["wrong-loader.jar"]["reason"])
+            self.assertFalse(res["files"]["old-mc.jar"]["compatible"])
+            self.assertTrue(res["autoIconUpdated"])
+            self.assertEqual((icons_dir / "auto-p-123.png").read_bytes(), png_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

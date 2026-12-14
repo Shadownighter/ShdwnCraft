@@ -65,6 +65,92 @@ export function Card(body: string, cls = "", attrs = ""): string {
   return `<div class="ui-card spotlight ${cls}" ${attrs}>${body}</div>`;
 }
 
+export const PACK_EMBLEMS: {
+  id: string;
+  label: string;
+  ico: IconName;
+  a: string;
+  b: string;
+}[] = [
+  { id: "sword", label: "Меч", ico: "Swords", a: "#f87171", b: "#fb923c" },
+  { id: "gear", label: "Механизмы", ico: "Cog", a: "#60a5fa", b: "#38bdf8" },
+  { id: "potion", label: "Алхимия", ico: "FlaskConical", a: "#c084fc", b: "#f472b6" },
+  { id: "portal", label: "Портал", ico: "Orbit", a: "#a855f7", b: "#44e2ed" },
+  { id: "cube", label: "Мир", ico: "Box", a: "#4ade80", b: "#2dd4bf" },
+  { id: "crystal", label: "Кристалл", ico: "Gem", a: "#38bdf8", b: "#818cf8" },
+  { id: "bolt", label: "Энергия", ico: "Zap", a: "#fbbf24", b: "#f97316" },
+  { id: "star", label: "Звезда", ico: "Star", a: "#9d7bff", b: "#5be0a8" },
+];
+
+export const LOADER_ICONS: Record<string, { label: string; ico: IconName; color: string }> = {
+  vanilla: { label: "Vanilla", ico: "Box", color: "#5be0a8" },
+  fabric: { label: "Fabric", ico: "Feather", color: "#f4d18c" },
+  forge: { label: "Forge", ico: "Hammer", color: "#fb923c" },
+  neoforge: { label: "NeoForge", ico: "Flame", color: "#f87171" },
+  quilt: { label: "Quilt", ico: "Puzzle", color: "#c084fc" },
+};
+
+export function packIconImageUrl(p?: {
+  icon?: string;
+  autoIconUrl?: string;
+} | null): string {
+  if (!p) return "";
+  const ic = p.icon || "";
+  if (/^file:icon-[a-zA-Z0-9._-]{1,64}$/i.test(ic)) {
+    return `shd-local://icon/${encodeURIComponent(ic.slice(5))}`;
+  }
+  if (/^https:\/\/.+/i.test(ic)) return ic;
+  return p.autoIconUrl || "";
+}
+
+export function PackIcon(
+  packOrSpec: { icon?: string; loader?: string; autoIconUrl?: string } | string,
+  size = 44,
+  extraClass = "",
+): string {
+  const obj =
+    typeof packOrSpec === "string"
+      ? { icon: packOrSpec, loader: "vanilla", autoIconUrl: "" }
+      : packOrSpec || { icon: "auto", loader: "vanilla", autoIconUrl: "" };
+  const ic = obj.icon || "auto";
+  const loaderInfo = LOADER_ICONS[obj.loader || "vanilla"] || LOADER_ICONS.vanilla;
+  const r = Math.max(8, Math.round(size * 0.24));
+  const icoPx = Math.max(14, Math.round(size * 0.48));
+  const imgUrl = packIconImageUrl(obj);
+
+  const fallbackHtml = `<span class="pack-badge-inner" style="color:${loaderInfo.color}">${icon(loaderInfo.ico, icoPx)}</span>`;
+
+  if (imgUrl) {
+    return `<span class="pack-badge ${extraClass}" style="width:${size}px;height:${size}px;border-radius:${r}px">${fallbackHtml}<img class="pack-badge-img fallback-img" src="${esc(imgUrl)}" alt=""></span>`;
+  }
+
+  if (ic.startsWith("emblem:")) {
+    const em = PACK_EMBLEMS.find((e) => e.id === ic.slice(7)) || PACK_EMBLEMS[0];
+    return `<span class="pack-badge is-emblem ${extraClass}" style="width:${size}px;height:${size}px;border-radius:${r}px;background:linear-gradient(135deg, ${em.a}33, ${em.b}26);border-color:${em.a}44;color:${em.a}">${icon(em.ico, icoPx)}</span>`;
+  }
+
+  if (ic === "auto" || !ic) {
+    return `<span class="pack-badge ${extraClass}" style="width:${size}px;height:${size}px;border-radius:${r}px;background:linear-gradient(135deg, ${loaderInfo.color}22, rgba(255,255,255,0.03));color:${loaderInfo.color}">${icon(loaderInfo.ico, icoPx)}</span>`;
+  }
+
+  // Наследованный текстовый символ
+  return `<span class="pack-badge ${extraClass}" style="width:${size}px;height:${size}px;border-radius:${r}px;font-size:${Math.round(size * 0.48)}px">${esc(ic)}</span>`;
+}
+
+export function Segmented(
+  items: { id: string; label: string; ico?: IconName }[],
+  activeId: string,
+  cmdPrefix: string,
+  extraClass = "",
+): string {
+  return `<div class="ui-seg ${extraClass}" role="group">${items
+    .map(
+      (it) =>
+        `<button type="button" data-cmd="${esc(cmdPrefix + ":" + it.id)}" class="ui-seg-btn ${it.id === activeId ? "is-active" : ""}">${it.ico ? icon(it.ico, 14) : ""}<span>${esc(it.label)}</span></button>`,
+    )
+    .join("")}</div>`;
+}
+
 /**
  * Отображает реальную голову скина игрока (с внешним слоем шляпы),
  * а если скин ещё не загружен или отсутствует — оригинальную голову Steve из Minecraft.

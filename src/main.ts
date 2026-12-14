@@ -31,6 +31,7 @@ import * as fs from "node:fs";
 import {
   defaults,
   goodId,
+  isValidPackIcon,
   validate,
   localName,
   memory,
@@ -66,6 +67,7 @@ const root = app.getPath("userData"),
   instances = join(root, "instances"),
   backgrounds = join(root, "backgrounds"),
   covers = join(root, "covers"),
+  iconsDir = join(root, "icons"),
   skinsDir = join(root, "skins"),
   data = join(root, "library.json"),
   assets = app.isPackaged
@@ -110,9 +112,16 @@ export type QueueItem = {
   key: string;
   packId?: string;
   cover?: string;
+  icon?: string;
+  message?: string;
   status: "pending" | "running" | "done" | "error";
   error?: string;
 };
+
+const modMetaCache = new Map<
+  string,
+  { sig: string; files: Record<string, unknown> }
+>();
 
 type ConsoleLine = {
   time: string;
@@ -374,6 +383,48 @@ function listScreenshots(filterPackId = "") {
   return out.sort((a, b) => b.mtime.localeCompare(a.mtime));
 }
 
+function safePackIcon(raw: unknown): string {
+  if (typeof raw !== "string") return "auto";
+  const v = raw.trim();
+  return isValidPackIcon(v) ? v : "auto";
+}
+
+function packAutoIconUrl(packId: string): string {
+  if (!/^[0-9a-f-]{36}$/.test(packId)) return "";
+  const full = join(iconsDir, `auto-${packId}.png`);
+  try {
+    if (fs.existsSync(full)) {
+      const m = Math.floor(fs.statSync(full).mtimeMs);
+      return `shd-local://icon/auto-${packId}.png?v=${m}`;
+    }
+  } catch {
+    // ignore stat error
+  }
+  return "";
+}
+
+function modsDirSignature(p: Pack): string {
+  const dir = join(folder(p), "mods");
+  if (!fs.existsSync(dir)) return `${p.loader}|${p.mc}|empty`;
+  try {
+    const items = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter(
+        (e) =>
+          e.isFile() &&
+          (/\.(jar|jar\.disabled)$/i.test(e.name)),
+      )
+      .map((e) => {
+        const st = fs.statSync(join(dir, e.name));
+        return `${e.name}:${st.size}:${Math.floor(st.mtimeMs)}`;
+      })
+      .sort();
+    return `${p.loader}|${p.mc}|${items.join(",")}`;
+  } catch {
+    return `${p.loader}|${p.mc}|err`;
+  }
+}
+
 function defaultSteveUrls(): {
   defaultSteveUrl?: string;
   defaultSteveHeadUrl?: string;
@@ -512,6 +563,7 @@ function snapshot() {
       ...p,
       recommended: ram(p),
       modCount: files(p, "mods").filter((x) => !x.endsWith(".disabled")).length,
+      autoIconUrl: packAutoIconUrl(p.id),
     })),
     playing,
     cf: configured("SHD_CF_KEY"),
@@ -1035,13 +1087,14 @@ async function processQueue() {
             build: r.build,
             ram: 0,
             java: "",
-            icon: "❖",
+            icon: safePackIcon(next.icon),
             cover: safeCoverUrl(next.cover),
           });
           db.packs.push(item);
           db.current = newId;
           save();
         }
+        if (typeof r === "string" && r) next.message = r;
         next.status = "done";
       } catch (err) {
         next.status = "error";
@@ -1242,6 +1295,7 @@ async function execute(cmd: string, a: any): Promise<any> {
       key: String(a.key),
       packId: targetPack?.id,
       cover: a.type === "modpack" ? safeCoverUrl(a.cover) : undefined,
+      icon: a.type === "modpack" ? safePackIcon(a.icon) : undefined,
       status: "pending",
     });
     emitQueue();
@@ -1276,6 +1330,55 @@ async function execute(cmd: string, a: any): Promise<any> {
     downloadQueue = downloadQueue.filter((x) => x.status === "running");
     emitQueue();
     return "Список загрузок очищен";
+  }
+
+  if (cmd === "dropFiles") {
+    const p = pack();
+    const dirName = String(a?.dir || "");
+    const rawPaths: string[] = Array.isArray(a?.paths) ? a.paths : [];
+    ensure(types.includes(dirName) && rawPaths.length > 0 && rawPaths.length <= 50);
+    ensure(
+      dirName !== "mods" || p.loader !== "vanilla",
+      "Для модов требуется загрузчик",
+    );
+    const ext = dirName === "mods" ? ".jar" : ".zip";
+    const dir = join(folder(p), dirName);
+    fs.mkdirSync(dir, { recursive: true });
+    const seen = new Set<string>();
+    const validPaths: string[] = [];
+    for (const raw of rawPaths) {
+      if (typeof raw !== "string" || !raw) continue;
+      const name = basename(raw);
+      ensure(
+        name.toLowerCase().endsWith(ext) &&
+          fs.existsSync(raw) &&
+          fs.lstatSync(raw).isFile(),
+        "Поддерживаются только файлы " + ext,
+      );
+      ensure(
+        !seen.has(name.toLowerCase()) &&
+          !fs.existsSync(join(dir, name)) &&
+          !fs.existsSync(join(dir, name + ".disabled")),
+        "Файл уже есть в сборке: " + name,
+      );
+      seen.add(name.toLowerCase());
+      validPaths.push(raw);
+    }
+    ensure(validPaths.length > 0, "Не выбрано подходящих файлов " + ext);
+    if (dirName === "mods") backup(p, "Перед добавлением перетащенных модов");
+    const written: string[] = [];
+    try {
+      for (const source of validPaths) {
+        const target = join(dir, basename(source));
+        await fs.promises.copyFile(source, target, fs.constants.COPYFILE_EXCL);
+        written.push(target);
+      }
+    } catch (err) {
+      for (const dest of written) fs.rmSync(dest, { force: true });
+      throw err;
+    }
+    modMetaCache.delete(p.id);
+    return "Добавлено файлов: " + written.length;
   }
 
   if (cmd === "manualFile") {
@@ -1390,6 +1493,12 @@ async function execute(cmd: string, a: any): Promise<any> {
       const cf = join(covers, p.cover);
       if (fs.existsSync(cf)) fs.rmSync(cf, { force: true });
     }
+    if (p.icon?.startsWith("file:icon-")) {
+      const icf = join(iconsDir, p.icon.slice(5));
+      if (fs.existsSync(icf)) fs.rmSync(icf, { force: true });
+    }
+    fs.rmSync(join(iconsDir, `auto-${p.id}.png`), { force: true });
+    modMetaCache.delete(p.id);
     db.packs = db.packs.filter((x) => x.id !== p.id);
     if (db.current === p.id) db.current = db.packs[0]?.id || "";
     save();
@@ -1474,6 +1583,13 @@ async function execute(cmd: string, a: any): Promise<any> {
         setTimeout(() => void refreshAllSkins(false), 600);
       }
     }
+    if (a.adaptiveGlow !== undefined) db.adaptiveGlow = !!a.adaptiveGlow;
+    if (a.density === "default" || a.density === "compact") {
+      db.density = a.density;
+    }
+    if (a.fontStyle === "sans" || a.fontStyle === "gaming") {
+      db.fontStyle = a.fontStyle;
+    }
     save();
     return "Сохранено";
   }
@@ -1514,6 +1630,28 @@ async function execute(cmd: string, a: any): Promise<any> {
     db.background = "";
     save();
     return "Фон сброшен";
+  }
+
+  if (cmd === "pickPackIcon") {
+    const r = await dialog.showOpenDialog(win, {
+      properties: ["openFile"],
+      filters: [
+        { name: "Изображения", extensions: ["png", "jpg", "jpeg", "webp"] },
+      ],
+    });
+    if (r.canceled) return "";
+    const src = r.filePaths[0];
+    const stat = fs.statSync(src);
+    ensure(
+      stat.isFile() && stat.size <= 5 * 1024 * 1024,
+      "Выберите изображение до 5 МБ",
+    );
+    const ext = extname(src).toLowerCase();
+    ensure([".png", ".jpg", ".jpeg", ".webp"].includes(ext));
+    fs.mkdirSync(iconsDir, { recursive: true });
+    const name = `icon-${randomUUID().slice(0, 10)}${ext}`;
+    fs.copyFileSync(src, join(iconsDir, name));
+    return `file:${name}`;
   }
 
   if (cmd === "pickPackCover") {
@@ -1576,7 +1714,7 @@ async function execute(cmd: string, a: any): Promise<any> {
       mc: String(a.mc || ""),
       loader: String(a.loader || "vanilla"),
       build: String(a.build || "").trim(),
-      icon: String(a.icon || "◇"),
+      icon: safePackIcon(a.icon || old?.icon || "auto"),
       ram: Number(a.ram || 0),
       java: String(a.java || ""),
       favorite: old?.favorite ?? false,
@@ -1779,7 +1917,7 @@ async function execute(cmd: string, a: any): Promise<any> {
       build: r.build,
       ram: 0,
       java: "",
-      icon: "❖",
+      icon: "auto",
     });
     db.packs.push(item);
     db.current = newId;
@@ -1848,7 +1986,7 @@ async function execute(cmd: string, a: any): Promise<any> {
       build: r.build,
       ram: 0,
       java: "",
-      icon: "❖",
+      icon: "auto",
     });
     db.packs.push(item);
     db.current = newId;
@@ -2143,12 +2281,41 @@ async function execute(cmd: string, a: any): Promise<any> {
       return backup(p, "Создана пользователем")
         ? "Копия миров сохранена"
         : "В этой сборке ещё нет миров";
+    case "inspectMods": {
+      const modsPath = join(base, "mods");
+      const hasJars =
+        fs.existsSync(modsPath) &&
+        fs
+          .readdirSync(modsPath)
+          .some((n) => /\.(jar|jar\.disabled)$/i.test(n));
+      if (!hasJars) return {};
+      const sig = modsDirSignature(p);
+      const cached = modMetaCache.get(p.id);
+      if (cached && cached.sig === sig) return cached.files;
+      const res = await worker("inspectMods", { pack: p });
+      const fileMap =
+        res && typeof res === "object" && res.files && typeof res.files === "object"
+          ? res.files
+          : {};
+      modMetaCache.set(p.id, { sig, files: fileMap });
+      return fileMap;
+    }
     case "export": {
+      const mode = a?.mode === "full" ? "full" : "light";
+      const safeName = p.name.replace(/[\\/:*?"<>|]/g, "_") || "ShdwnCraft";
+      const ext = mode === "full" ? "zip" : "shdwn";
       const r = await dialog.showSaveDialog(win, {
-        defaultPath: `${p.name.replace(/[\\/:*?"<>|]/g, "_") || "ShdwnCraft"}.shdwn`,
-        filters: [{ name: "ShdwnCraft", extensions: ["shdwn"] }],
+        defaultPath: `${safeName}${mode === "full" ? "-full" : ""}.${ext}`,
+        filters: [
+          {
+            name: mode === "full" ? "Полный архив сборки" : "Лёгкий манифест ShdwnCraft",
+            extensions: [ext],
+          },
+        ],
       });
-      if (r.filePath) return worker("export", { pack: p, path: r.filePath });
+      if (r.filePath) {
+        return worker("export", { pack: p, path: r.filePath, mode });
+      }
       return;
     }
     case "toggle":
@@ -2261,12 +2428,18 @@ else {
       fs.mkdirSync(instances, { recursive: true });
       fs.mkdirSync(backgrounds, { recursive: true });
       fs.mkdirSync(covers, { recursive: true });
+      fs.mkdirSync(iconsDir, { recursive: true });
       fs.mkdirSync(skinsDir, { recursive: true });
 
       protocol.handle("shd-local", async (request) => {
         try {
           const u = new URL(request.url);
-          if (u.host === "bg" || u.host === "cover" || u.host === "skin") {
+          if (
+            u.host === "bg" ||
+            u.host === "cover" ||
+            u.host === "icon" ||
+            u.host === "skin"
+          ) {
             const name = decodeURIComponent(u.pathname.replace(/^\/+/, ""));
             if (!/^[a-zA-Z0-9._-]{1,80}$/.test(name) || name.includes("..")) {
               return new Response("Forbidden", { status: 403 });
@@ -2276,22 +2449,21 @@ else {
                 ? backgrounds
                 : u.host === "cover"
                   ? covers
-                  : skinsDir;
+                  : u.host === "icon"
+                    ? iconsDir
+                    : skinsDir;
             const target = join(dir, name);
             if (!fs.existsSync(target)) {
               return new Response("Not found", { status: 404 });
             }
             const r = await net.fetch(pathToFileURL(target).toString());
-            if (u.host === "skin") {
-              return new Response(r.body, {
-                status: r.status,
-                headers: {
-                  "Content-Type": "image/png",
-                  "Access-Control-Allow-Origin": "*",
-                },
-              });
-            }
-            return r;
+            const headers = new Headers(r.headers);
+            headers.set("Access-Control-Allow-Origin", "*");
+            if (u.host === "skin") headers.set("Content-Type", "image/png");
+            return new Response(r.body, {
+              status: r.status,
+              headers,
+            });
           }
           if (u.host === "shot") {
             const parts = u.pathname.replace(/^\/+/, "").split("/");
@@ -2503,6 +2675,7 @@ else {
         const allowDuringQueue = [
           "state",
           "defaultSteve",
+          "inspectMods",
           "enqueue",
           "retryQueue",
           "clearQueue",

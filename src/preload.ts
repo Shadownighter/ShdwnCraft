@@ -1,10 +1,11 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 contextBridge.exposeInMainWorld("shd", {
   call: (cmd: string, data?: unknown) => ipcRenderer.invoke("shd", cmd, data),
   cancel: () => ipcRenderer.invoke("shd-cancel"),
   winControl: (action: string) => ipcRenderer.invoke("shd-win", action),
   trayAction: (action: string) => ipcRenderer.invoke("shd-tray-action", action),
+  getFilePath: (file: File) => webUtils.getPathForFile(file),
   progress: (fn: (payload: unknown) => void) =>
     ipcRenderer.on("progress", (_, payload) => fn(payload)),
   queue: (fn: (items: unknown[]) => void) =>

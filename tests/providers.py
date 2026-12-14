@@ -255,6 +255,53 @@ class Integrations(unittest.TestCase):
             self.assertEqual(api.call_args.args[1]["searchFilter"], "horror")
             self.assertTrue(api.call_args.args[2])
 
+    def test_install_auto_dependencies(self):
+        main_file = {
+            "name": "create.jar",
+            "ref": {"mr": "create", "version": "v1"},
+            "deps": [
+                {"mr": "already-lib"},
+                {"mr": "missing-lib"},
+            ],
+            "url": "https://cdn.modrinth.com/data/create.jar",
+            "hashes": {},
+        }
+        missing_file = {
+            "name": "missing-lib.jar",
+            "ref": {"mr": "missing-lib", "version": "v1"},
+            "deps": [],
+            "url": "https://cdn.modrinth.com/data/missing-lib.jar",
+            "hashes": {},
+        }
+
+        def fake_getfile(ref, kind, p):
+            return main_file if ref.get("mr") == "create" else missing_file
+
+        def fake_download(url, path, hashes):
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes(b"mod-jar")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            catalog, "getfile", side_effect=fake_getfile
+        ) as gf, patch.object(
+            catalog, "download", side_effect=fake_download
+        ), patch.object(
+            catalog, "progress"
+        ):
+            folder = Path(tmp) / "pack"
+            mods = folder / "mods"
+            mods.mkdir(parents=True)
+            (mods / "already.jar").write_bytes(b"ok")
+            catalog.save(folder, {"mods/already.jar": {"mr": "already-lib", "version": "v1"}})
+
+            msg = catalog.install_content(
+                folder, {"mr": "create"}, "mod", {"loader": "fabric", "mc": "1.21.1"}
+            )
+            self.assertEqual(msg, "Установлено: create.jar и 1 зависимость")
+            self.assertTrue((mods / "create.jar").exists())
+            self.assertTrue((mods / "missing-lib.jar").exists())
+            self.assertEqual(gf.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

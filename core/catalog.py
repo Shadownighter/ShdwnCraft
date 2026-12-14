@@ -1,6 +1,6 @@
 from pathlib import Path
 from datetime import datetime, timezone
-import re, os, hashlib, json, zipfile, shutil, tempfile, uuid, time
+import re, os, hashlib, json, zipfile, shutil, tempfile, uuid, time, tomllib
 from urllib.parse import urlsplit, urljoin
 import requests
 from engine import need, progress, Problem
@@ -716,11 +716,14 @@ def rollback_mods(root: Path, folder: Path, p):
 def install_content(folder, ref, kind, p):
     need(kind != "mod" or p["loader"] != "vanilla", "Выберите сборку с загрузчиком модов.")
     refs = records(folder)
+    installed_ids = _installed_project_ids(folder)
     queue = [ref]
     seen = set()
     todo = {}
     old = []
     sub = folder / FOLDERS[kind]
+    primary_name = ""
+    extra_deps = 0
 
     def regular(path):
         need(
@@ -734,11 +737,19 @@ def install_content(folder, ref, kind, p):
     sub.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder.parent) as work:
         while queue:
-            f = getfile(queue.pop(0), kind, p)
+            cur_ref = queue.pop(0)
+            is_dep = bool(seen)
+            cur_prov = "cf" if "cf" in cur_ref else "mr"
+            cur_id = str(cur_ref[cur_prov])
+            if is_dep and (cur_prov, cur_id) in installed_ids:
+                continue
+            f = getfile(cur_ref, kind, p)
             r = f["ref"]
             provider = "cf" if "cf" in r else "mr"
-            key = (provider, r[provider])
+            key = (provider, str(r[provider]))
             if key in seen:
+                continue
+            if is_dep and key in installed_ids:
                 continue
             seen.add(key)
             need(len(seen) <= 100, "Слишком много зависимостей")
@@ -748,7 +759,7 @@ def install_content(folder, ref, kind, p):
             disabled = False
             owned = set()
             for rel, known in list(refs.items()):
-                if known.get(provider) != key[1]:
+                if str(known.get(provider)) != key[1]:
                     continue
                 need(
                     Path(content_path(rel)).parent.as_posix() == FOLDERS[kind],
@@ -779,6 +790,10 @@ def install_content(folder, ref, kind, p):
                 folder / (path + (".disabled" if disabled else "")),
             )
             refs[path] = r
+            if not primary_name:
+                primary_name = f["name"]
+            else:
+                extra_deps += 1
             if kind == "mod":
                 queue.extend(f["deps"])
         recovery = Path(tempfile.mkdtemp(prefix=".rollback-", dir=folder.parent))
@@ -802,6 +817,9 @@ def install_content(folder, ref, kind, p):
             recovery.rmdir()
             raise
         shutil.rmtree(recovery, ignore_errors=True)
+    if extra_deps > 0:
+        dep_word = "зависимость" if extra_deps == 1 else "зависимости" if extra_deps < 5 else "зависимостей"
+        return f"Установлено: {primary_name} и {extra_deps} {dep_word}"
     return "Установлено файлов: " + str(len(todo))
 
 
@@ -848,7 +866,7 @@ def inspect_archive(archive):
             loader = data["loader"]
             build = data["build"]
             files = data["files"]
-            prefixes = []
+            prefixes = ["overrides/"]
             fmt = "shdwn"
             needs_cf = any("cf" in (x.get("ref") or {}) for x in files) and not bool(os.getenv("SHD_CF_KEY"))
         need(
@@ -932,7 +950,7 @@ def unpack(archive, folder):
             loader = data["loader"]
             build = data["build"]
             files = data["files"]
-            prefixes = []
+            prefixes = ["overrides/"]
             fmt = "own"
         need(
             loader in LOADERS
@@ -1002,30 +1020,293 @@ def unpack(archive, folder):
     )
 
 
-def export_pack(folder, out, p):
+def export_pack(folder, out, p, mode="light"):
     refs = records(folder)
     files = []
     skip = 0
-    for kind, sub in FOLDERS.items():
-        for file in (folder / sub).glob("*"):
-            if not file.is_file():
-                continue
-            rel = file.relative_to(folder).as_posix().removesuffix(".disabled")
-            r = refs.get(rel)
-            if not r:
-                skip += 1
-                continue
-            files.append(
-                dict(
-                    **(r if "downloads" in r else {"ref": r, "type": kind}),
-                    disabled=file.suffix == ".disabled",
+    mode = "full" if mode == "full" else "light"
+    if mode == "light":
+        for kind, sub in FOLDERS.items():
+            for file in (folder / sub).glob("*"):
+                if not file.is_file():
+                    continue
+                rel = file.relative_to(folder).as_posix().removesuffix(".disabled")
+                r = refs.get(rel)
+                if not r:
+                    skip += 1
+                    continue
+                files.append(
+                    dict(
+                        **(r if "downloads" in r else {"ref": r, "type": kind}),
+                        disabled=file.suffix == ".disabled",
+                    )
                 )
-            )
     data = {k: p[k] for k in ["name", "mc", "loader", "build"]}
+    data["mode"] = mode
     data["files"] = files
+    override_roots = ["config", "defaultconfigs"] + (
+        ["mods", "resourcepacks", "shaderpacks"] if mode == "full" else []
+    )
+    packed_overrides = 0
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        z.writestr("shdwn.json", json.dumps(data))
-    return f"Экспортировано ссылок: {len(files)} · Без источника: {skip}. Личные настройки и миры не включены."
+        z.writestr("shdwn.json", json.dumps(data, ensure_ascii=False))
+        for sub_name in override_roots:
+            sub_dir = folder / sub_name
+            if not sub_dir.is_dir():
+                continue
+            for item in sub_dir.rglob("*"):
+                if not item.is_file() or item.is_symlink():
+                    continue
+                rel = item.relative_to(folder).as_posix()
+                try:
+                    if sub_name in ("mods", "resourcepacks", "shaderpacks"):
+                        content_path(rel.removesuffix(".disabled"))
+                    elif ".." in rel:
+                        continue
+                except Problem:
+                    continue
+                z.write(item, f"overrides/{rel}")
+                packed_overrides += 1
+    if mode == "full":
+        return f"Полный архив создан: файлов {packed_overrides}. Миры и личные настройки не включены."
+    extra = f" · Конфигов: {packed_overrides}" if packed_overrides else ""
+    return f"Экспортировано ссылок: {len(files)}{extra} · Без источника: {skip}. Личные настройки и миры не включены."
+
+
+_LIB_MOD_HINTS = {
+    "fabric-api",
+    "fabric_api",
+    "fabric-language-kotlin",
+    "architectury",
+    "cloth-config",
+    "cloth_config",
+    "geckolib",
+    "curios",
+    "patchouli",
+    "moonlight",
+    "kotlinforforge",
+    "yungsapi",
+    "puzzleslib",
+    "balm",
+    "collective",
+    "bookshelf",
+    "resourcefullib",
+    "citadel",
+    "placebo",
+    "ferritecore",
+    "lithium",
+    "immediatelyfast",
+    "entityculling",
+    "modmenu",
+    "rei",
+    "jei",
+}
+
+
+def _ver_tuple(v: str):
+    base = re.split(r"[-+]", v.strip(), maxsplit=1)[0]
+    nums = [int(x) for x in re.findall(r"\d+", base)]
+    return tuple(nums[:4]) if nums else ()
+
+
+def _match_single_mc(expr: str, mc_ver: str) -> bool:
+    e = expr.strip()
+    if not e or e in ("*", "x"):
+        return True
+    mc_t = _ver_tuple(mc_ver)
+    if not mc_t:
+        return True
+    if e.endswith(".x") or e.endswith(".*"):
+        pref = _ver_tuple(e[:-2])
+        return mc_t[: len(pref)] == pref if pref else True
+    if e[0] in "[(" and e[-1] in "])" and "," in e:
+        inner = e[1:-1]
+        parts = [x.strip() for x in inner.split(",", 1)]
+        lo, hi = parts[0], parts[1]
+        if lo:
+            lo_t = _ver_tuple(lo)
+            if lo_t and (mc_t < lo_t if e[0] == "[" else mc_t <= lo_t):
+                return False
+        if hi:
+            hi_t = _ver_tuple(hi)
+            if hi_t:
+                pad_mc = mc_t + (0,) * max(0, len(hi_t) - len(mc_t))
+                pad_hi = hi_t + (0,) * max(0, len(mc_t) - len(hi_t))
+                if pad_mc > pad_hi if e[-1] == "]" else pad_mc >= pad_hi:
+                    return False
+        return True
+    if e.startswith("~"):
+        t = _ver_tuple(e[1:])
+        return len(t) >= 2 and mc_t[:2] == t[:2] and mc_t >= t if t else True
+    if e.startswith("^"):
+        t = _ver_tuple(e[1:])
+        return bool(t) and mc_t[0] == t[0] and mc_t >= t
+    for op in (">=", "<=", ">", "<", "="):
+        if e.startswith(op):
+            t = _ver_tuple(e[len(op) :])
+            if not t:
+                return True
+            if op == ">=":
+                return mc_t >= t
+            if op == "<=":
+                return mc_t <= t
+            if op == ">":
+                return mc_t > t
+            if op == "<":
+                return mc_t < t
+            return mc_t == t
+    t = _ver_tuple(e)
+    return mc_t == t if t else True
+
+
+def _mc_spec_compatible(spec, mc_ver: str) -> bool:
+    if not spec or not mc_ver:
+        return True
+    if isinstance(spec, list):
+        return any(_mc_spec_compatible(x, mc_ver) for x in spec)
+    if isinstance(spec, str):
+        if "||" in spec:
+            return any(_mc_spec_compatible(part, mc_ver) for part in spec.split("||"))
+        tokens = spec.split()
+        if len(tokens) > 1 and all(any(tok.startswith(p) for p in (">", "<", "=", "~", "^", "[")) for tok in tokens):
+            return all(_match_single_mc(tok, mc_ver) for tok in tokens)
+        return _match_single_mc(spec, mc_ver)
+    return True
+
+
+def _pick_fabric_icon(icon_field) -> str:
+    if isinstance(icon_field, str):
+        return icon_field.lstrip("/")
+    if isinstance(icon_field, dict) and icon_field:
+        best_k = max(icon_field.keys(), key=lambda k: int(k) if str(k).isdigit() else 0)
+        v = icon_field.get(best_k)
+        return v.lstrip("/") if isinstance(v, str) else ""
+    return ""
+
+
+def _read_jar_meta(jar_path: Path):
+    meta = {"loaders": [], "mcSpec": None, "modId": "", "modName": "", "iconPath": ""}
+    try:
+        with zipfile.ZipFile(jar_path) as z:
+            names = set(z.namelist())
+            if "fabric.mod.json" in names and z.getinfo("fabric.mod.json").file_size < 1024**2:
+                info = json.loads(z.read("fabric.mod.json").decode("utf8", errors="replace"))
+                meta["loaders"].append("fabric")
+                meta["modId"] = str(info.get("id", ""))
+                meta["modName"] = str(info.get("name") or meta["modId"])
+                deps = info.get("depends") or {}
+                if isinstance(deps, dict) and "minecraft" in deps:
+                    meta["mcSpec"] = deps["minecraft"]
+                meta["iconPath"] = _pick_fabric_icon(info.get("icon"))
+            if "quilt.mod.json" in names and z.getinfo("quilt.mod.json").file_size < 1024**2:
+                qinfo = json.loads(z.read("quilt.mod.json").decode("utf8", errors="replace"))
+                ql = qinfo.get("quilt_loader") or {}
+                meta["loaders"].append("quilt")
+                if not meta["modId"]:
+                    meta["modId"] = str(ql.get("id", ""))
+                    md = ql.get("metadata") or {}
+                    meta["modName"] = str(md.get("name") or meta["modId"])
+                    meta["iconPath"] = _pick_fabric_icon(md.get("icon"))
+            for toml_name, ldr in (("META-INF/neoforge.mods.toml", "neoforge"), ("META-INF/mods.toml", "forge")):
+                if toml_name in names and z.getinfo(toml_name).file_size < 1024**2:
+                    tdata = tomllib.loads(z.read(toml_name).decode("utf8", errors="replace"))
+                    meta["loaders"].append(ldr)
+                    mods_arr = tdata.get("mods") or []
+                    if isinstance(mods_arr, list) and mods_arr and isinstance(mods_arr[0], dict):
+                        m0 = mods_arr[0]
+                        if not meta["modId"]:
+                            meta["modId"] = str(m0.get("modId", ""))
+                            meta["modName"] = str(m0.get("displayName") or meta["modId"])
+                        if not meta["iconPath"] and isinstance(m0.get("logoFile"), str):
+                            meta["iconPath"] = m0["logoFile"].lstrip("/")
+                    if not meta["iconPath"] and isinstance(tdata.get("logoFile"), str):
+                        meta["iconPath"] = tdata["logoFile"].lstrip("/")
+                    if not meta["mcSpec"] and meta["modId"]:
+                        dep_tbl = (tdata.get("dependencies") or {}).get(meta["modId"]) or []
+                        if isinstance(dep_tbl, list):
+                            for dep in dep_tbl:
+                                if isinstance(dep, dict) and dep.get("modId") == "minecraft":
+                                    meta["mcSpec"] = dep.get("versionRange")
+                                    break
+    except Exception:
+        pass
+    return meta
+
+
+def inspect_mods(folder: Path, icons_dir: Path, p):
+    mods_dir = folder / "mods"
+    if not mods_dir.exists() or not p:
+        return {"files": {}, "autoIconUpdated": False}
+    pack_loader = str(p.get("loader", "vanilla")).lower()
+    mc_ver = str(p.get("mc", ""))
+    accepted = {
+        "fabric": {"fabric"},
+        "quilt": {"quilt", "fabric"},
+        "forge": {"forge"},
+        "neoforge": {"neoforge", "forge"},
+        "vanilla": set(),
+    }.get(pack_loader, {pack_loader})
+    loader_ru = {
+        "fabric": "Fabric",
+        "quilt": "Quilt",
+        "forge": "Forge",
+        "neoforge": "NeoForge",
+    }
+    files_out = {}
+    best_icon = None  # (score, jar_path, icon_path)
+    for jar in mods_dir.iterdir():
+        if not jar.is_file() or jar.is_symlink():
+            continue
+        low = jar.name.lower()
+        if not (low.endswith(".jar") or low.endswith(".jar.disabled")):
+            continue
+        meta = _read_jar_meta(jar)
+        detected = list(dict.fromkeys(meta["loaders"]))
+        compat = True
+        reasons = []
+        if detected:
+            if pack_loader == "vanilla":
+                compat = False
+                reasons.append("В сборке Vanilla моды не запускаются")
+            elif not (set(detected) & accepted):
+                compat = False
+                found_names = ", ".join(loader_ru.get(x, x) for x in detected)
+                reasons.append(f"Мод для {found_names}, а сборка на {loader_ru.get(pack_loader, pack_loader)}")
+        if compat and meta["mcSpec"] and not _mc_spec_compatible(meta["mcSpec"], mc_ver):
+            compat = False
+            reasons.append(f"Требует Minecraft {meta['mcSpec']}, в сборке {mc_ver}")
+        files_out[jar.name] = {
+            "compatible": compat,
+            "reason": "; ".join(reasons),
+            "modName": meta["modName"] or "",
+            "detectedLoaders": detected,
+        }
+        if compat and meta["iconPath"] and not low.endswith(".disabled"):
+            mid = (meta["modId"] or jar.stem).lower()
+            is_lib = mid in _LIB_MOD_HINTS or mid.endswith(("-api", "_api", "-lib", "_lib", "core", "library"))
+            score = (-500.0 if is_lib else 100.0) + min(jar.stat().st_size / 1_048_576, 80.0)
+            if best_icon is None or score > best_icon[0]:
+                best_icon = (score, jar, meta["iconPath"])
+
+    auto_updated = False
+    if best_icon:
+        try:
+            _, jar_path, icon_rel = best_icon
+            with zipfile.ZipFile(jar_path) as z:
+                target_name = next((n for n in z.namelist() if n.lstrip("/").lower() == icon_rel.lower()), None)
+                if target_name and z.getinfo(target_name).file_size <= 2 * 1024 * 1024:
+                    raw = z.read(target_name)
+                    if raw[:4] in (b"\x89PNG", b"\xff\xd8\xff\xe0", b"\xff\xd8\xff\xe1") or raw[:4] == b"RIFF":
+                        icons_dir.mkdir(parents=True, exist_ok=True)
+                        dest = icons_dir / f"auto-{p['id']}.png"
+                        if not dest.exists() or dest.read_bytes() != raw:
+                            tmp = dest.with_suffix(".tmp")
+                            tmp.write_bytes(raw)
+                            tmp.replace(dest)
+                            auto_updated = True
+        except Exception:
+            pass
+    return {"files": files_out, "autoIconUpdated": auto_updated}
 
 
 def process(d):
@@ -1052,8 +1333,10 @@ def process(d):
         return has_mod_rollback(root, p["id"])
     if cmd == "inspectArchive":
         return inspect_archive(d["path"])
+    if cmd == "inspectMods":
+        return inspect_mods(base / p["id"], root / "icons", p)
     if cmd == "export":
-        return export_pack(base / p["id"], d["path"], p)
+        return export_pack(base / p["id"], d["path"], p, d.get("mode", "light"))
     with tempfile.TemporaryDirectory(dir=base) as work:
         if cmd == "install":
             ref = {d["source"]: slug(d["key"])}

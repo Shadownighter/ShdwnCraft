@@ -6,10 +6,30 @@ export const loaders = [
   "quilt",
 ] as const;
 
-export const themes = ["night", "lagoon", "graphite", "obsidian"] as const;
+export const themes = [
+  "night",
+  "obsidian",
+  "graphite",
+  "charcoal",
+  "lagoon",
+] as const;
 export type ThemeId = (typeof themes)[number];
 export type CloseAction = "tray" | "quit";
 export type LaunchAction = "tray" | "keep" | "quit";
+export type UiDensity = "default" | "compact";
+export type UiFontStyle = "sans" | "gaming";
+
+export const packEmblems = [
+  "sword",
+  "gear",
+  "potion",
+  "portal",
+  "cube",
+  "crystal",
+  "bolt",
+  "star",
+] as const;
+export type PackEmblem = (typeof packEmblems)[number];
 
 export type Pack = {
   id: string;
@@ -68,6 +88,9 @@ export type State = {
   defaultRam?: number;
   defaultJava?: string;
   discordRpc?: boolean;
+  adaptiveGlow?: boolean;
+  density?: UiDensity;
+  fontStyle?: UiFontStyle;
 };
 
 export const defaults: State = {
@@ -89,6 +112,9 @@ export const defaults: State = {
   defaultRam: 0,
   defaultJava: "",
   discordRpc: true,
+  adaptiveGlow: true,
+  density: "default",
+  fontStyle: "sans",
 };
 
 export const symbol = [
@@ -112,6 +138,24 @@ export const goodId = (v: string) =>
   !v.endsWith(".") &&
   !v.includes("..");
 
+export function isValidPackIcon(icon: string): boolean {
+  if (typeof icon !== "string" || !icon || icon.length > 512) return false;
+  if (icon === "auto" || symbol.includes(icon)) return true;
+  if (icon.startsWith("emblem:")) {
+    return packEmblems.some((e) => e === icon.slice(7));
+  }
+  if (/^file:icon-[a-zA-Z0-9._-]{1,64}$/i.test(icon)) return true;
+  if (
+    /^https:\/\/(cdn\.modrinth\.com|media\.forgecdn\.net|mediafilez\.forgecdn\.net|edge\.forgecdn\.net)\/.+$/i.test(
+      icon,
+    ) &&
+    !/[\x00-\x1f\x7f"<>]/.test(icon)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function validate(p: Pack): Pack {
   const w = p.windowWidth ?? 0;
   const h = p.windowHeight ?? 0;
@@ -123,7 +167,7 @@ export function validate(p: Pack): Pack {
     !goodId(p.mc) ||
     !loaders.some((x) => x === p.loader) ||
     (p.build && !goodId(p.build)) ||
-    !symbol.includes(p.icon) ||
+    !isValidPackIcon(p.icon) ||
     !Number.isInteger(p.ram) ||
     (p.ram !== 0 && (p.ram < 1024 || p.ram > 65536)) ||
     typeof jvm !== "string" ||
@@ -208,6 +252,8 @@ export function normalizeState(raw: Record<string, unknown>): State {
       : 0;
   const defaultJava =
     typeof raw.defaultJava === "string" ? raw.defaultJava : "";
+  const density: UiDensity = raw.density === "compact" ? "compact" : "default";
+  const fontStyle: UiFontStyle = raw.fontStyle === "gaming" ? "gaming" : "sans";
   return {
     packs,
     users,
@@ -227,5 +273,8 @@ export function normalizeState(raw: Record<string, unknown>): State {
     defaultRam,
     defaultJava,
     discordRpc: raw.discordRpc === undefined ? true : !!raw.discordRpc,
+    adaptiveGlow: raw.adaptiveGlow === undefined ? true : !!raw.adaptiveGlow,
+    density,
+    fontStyle,
   };
 }

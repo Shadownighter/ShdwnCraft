@@ -100,3 +100,98 @@ export function syncTabPills(rootEl: HTMLElement): void {
     tabPrevRects.set(key, { left: targetLeft, width: targetWidth });
   }
 }
+
+const glowCache = new Map<string, string>();
+let glowSeq = 0;
+
+/**
+ * Извлекает наиболее выраженный акцентный цвет изображения через offscreen canvas (24×24).
+ */
+export async function extractDominantColor(imageUrl: string): Promise<string | null> {
+  if (!imageUrl || imageUrl === "./hero.jpg") return null;
+  const cached = glowCache.get(imageUrl);
+  if (cached) return cached;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        const cv = document.createElement("canvas");
+        cv.width = 24;
+        cv.height = 24;
+        const ctx = cv.getContext("2d");
+        if (!ctx) return resolve(null);
+        ctx.drawImage(img, 0, 0, 24, 24);
+        const data = ctx.getImageData(0, 0, 24, 24).data;
+        let bestR = 0,
+          bestG = 0,
+          bestB = 0,
+          bestScore = 0;
+        let avgR = 0,
+          avgG = 0,
+          avgB = 0,
+          count = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i + 3] < 90) continue;
+          const r = data[i],
+            g = data[i + 1],
+            b = data[i + 2];
+          const max = Math.max(r, g, b);
+          const min = Math.min(r, g, b);
+          const sat = max ? (max - min) / max : 0;
+          const lum = (max + min) / 510;
+          avgR += r;
+          avgG += g;
+          avgB += b;
+          count++;
+          if (lum < 0.14 || lum > 0.9) continue;
+          const score = sat * 2.4 + (1 - Math.abs(lum - 0.55));
+          if (score > bestScore) {
+            bestScore = score;
+            bestR = r;
+            bestG = g;
+            bestB = b;
+          }
+        }
+        if (bestScore <= 0 && count > 0) {
+          bestR = Math.round(avgR / count);
+          bestG = Math.round(avgG / count);
+          bestB = Math.round(avgB / count);
+        }
+        if (!bestR && !bestG && !bestB) return resolve(null);
+        // Поднимаем минимальную яркость для гармоничного тёмного UI-свечения
+        const boost = Math.max(1, 145 / Math.max(1, bestR, bestG, bestB));
+        const r = Math.min(255, Math.round(bestR * Math.min(boost, 1.45)));
+        const g = Math.min(255, Math.round(bestG * Math.min(boost, 1.45)));
+        const b = Math.min(255, Math.round(bestB * Math.min(boost, 1.45)));
+        const hex = `#${[r, g, b].map((x) => x.toString(16).padStart(2, "0")).join("")}`;
+        glowCache.set(imageUrl, hex);
+        resolve(hex);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = imageUrl;
+  });
+}
+
+/**
+ * Плавно применяет адаптивное свечение под обложку/иконку сборки или сбрасывает на цвет темы.
+ */
+export function applyAdaptiveGlow(
+  imageUrl: string | null | undefined,
+  fallbackHex: string,
+  enabled: boolean,
+): void {
+  const seq = ++glowSeq;
+  const root = document.documentElement;
+  if (!enabled || !imageUrl || imageUrl === "./hero.jpg" || document.body.classList.contains("low-spec")) {
+    root.style.setProperty("--glow-a", fallbackHex);
+    return;
+  }
+  void extractDominantColor(imageUrl).then((hex) => {
+    if (seq !== glowSeq) return;
+    root.style.setProperty("--glow-a", hex || fallbackHex);
+  });
+}

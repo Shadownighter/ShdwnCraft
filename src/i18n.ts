@@ -23,9 +23,10 @@ export const ru = {
   },
   themes: {
     night: "Полночь",
-    lagoon: "Лагуна",
-    graphite: "Графит",
     obsidian: "Обсидиан",
+    graphite: "Графит",
+    charcoal: "Уголь",
+    lagoon: "Лагуна",
   },
   status: {
     ready: "Готов к запуску",

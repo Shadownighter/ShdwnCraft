@@ -6,6 +6,7 @@ import {
   goodId,
   memory,
   loaders,
+  isValidPackIcon,
   normalizeState,
 } from "../src/settings";
 
@@ -80,20 +81,46 @@ test("миграция состояния 0.2.0 к актуальной схем
   assert.equal(next.defaultRam, 0);
   assert.equal(next.defaultJava, "");
   assert.equal(next.discordRpc, true);
+  assert.equal(next.adaptiveGlow, true);
+  assert.equal(next.density, "default");
+  assert.equal(next.fontStyle, "sans");
   assert.equal(next.packs[0].cover, "");
   assert.equal(next.packs[0].accountId, "");
 
   const custom = normalizeState({
     ...legacy,
+    theme: "charcoal",
     closeAction: "quit",
     launchAction: "keep",
     defaultRam: 4096,
     defaultJava: "C:/Java/bin/javaw.exe",
     discordRpc: false,
+    adaptiveGlow: false,
+    density: "compact",
+    fontStyle: "gaming",
   });
+  assert.equal(custom.theme, "charcoal");
   assert.equal(custom.closeAction, "quit");
   assert.equal(custom.launchAction, "keep");
   assert.equal(custom.defaultRam, 4096);
   assert.equal(custom.defaultJava, "C:/Java/bin/javaw.exe");
   assert.equal(custom.discordRpc, false);
+  assert.equal(custom.adaptiveGlow, false);
+  assert.equal(custom.density, "compact");
+  assert.equal(custom.fontStyle, "gaming");
+});
+
+test("валидация умных иконок сборки", () => {
+  assert.equal(isValidPackIcon("auto"), true);
+  assert.equal(isValidPackIcon("emblem:sword"), true);
+  assert.equal(isValidPackIcon("file:icon-abc123.png"), true);
+  assert.equal(
+    isValidPackIcon("https://cdn.modrinth.com/data/AANobbMI/icon.png"),
+    true,
+  );
+  assert.equal(isValidPackIcon("◇"), true);
+  assert.equal(isValidPackIcon("emblem:invalid"), false);
+  assert.equal(isValidPackIcon("file:../bad.png"), false);
+  assert.equal(isValidPackIcon("javascript:alert(1)"), false);
+  assert.equal(isValidPackIcon("https://evil.example/icon.png"), false);
 });

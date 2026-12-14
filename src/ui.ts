@@ -1,5 +1,5 @@
 import "./style.css";
-import { loaders, symbol, type Pack } from "./settings";
+import { loaders, type Pack } from "./settings";
 import { icon } from "./ui/icons";
 import { ROUTES, routeById, type RouteId } from "./ui/routes";
 import {
@@ -7,12 +7,17 @@ import {
   Button,
   Dropdown,
   Field,
+  LOADER_ICONS,
+  PACK_EMBLEMS,
+  PackIcon,
+  Segmented,
   Toast,
   esc,
   fmtBytes,
   fmtDate,
   fmtDuration,
   hideContextMenu,
+  packIconImageUrl,
   showContextMenu,
 } from "./ui/components";
 import {
@@ -24,11 +29,17 @@ import {
   store,
   type AppState,
   type ConsoleEntry,
+  type ModFileMeta,
   type ProgressPayload,
   type QueueItem,
   type ScreenshotEntry,
 } from "./ui/store";
-import { initCursorSpotlight, syncSidebarPill, syncTabPills } from "./ui/motion";
+import {
+  applyAdaptiveGlow,
+  initCursorSpotlight,
+  syncSidebarPill,
+  syncTabPills,
+} from "./ui/motion";
 import { renderHome } from "./ui/pages/home";
 import { renderPacks } from "./ui/pages/packs";
 import { renderCatalog } from "./ui/pages/catalog";
@@ -579,6 +590,8 @@ async function render() {
   const p = currentPack();
 
   document.documentElement.dataset.theme = st.theme || "night";
+  document.documentElement.dataset.density = st.density || "default";
+  document.documentElement.dataset.font = st.fontStyle || "sans";
   document.documentElement.style.setProperty("--a", st.color);
   document.documentElement.style.setProperty(
     "--bg-opacity",
@@ -599,8 +612,12 @@ async function render() {
       store.worlds = await call("worlds");
     } else {
       store.items = await call("files", store.packTab);
-      store.hasRollback =
-        store.packTab === "mods" ? await call("hasModRollback") : false;
+      if (store.packTab === "mods") {
+        store.modMeta = ((await call("inspectMods")) as Record<string, ModFileMeta>) || {};
+        store.hasRollback = await call("hasModRollback");
+      } else {
+        store.hasRollback = false;
+      }
     }
   }
 
@@ -631,6 +648,13 @@ async function render() {
     store.heroPrevBgUrl = store.heroBgUrl;
     store.heroBgUrl = nextHeroBg;
   }
+
+  const adaptiveSrc = p
+    ? p.cover
+      ? nextHeroBg
+      : packIconImageUrl(p)
+    : "";
+  applyAdaptiveGlow(adaptiveSrc, st.color, st.adaptiveGlow !== false);
 
   renderTitlebar();
   renderSidebar();
@@ -704,7 +728,7 @@ async function run(fn: () => Promise<void>) {
   }
 }
 
-async function editPackModal(p?: Pack & { recommended?: number }) {
+async function editPackModal(p?: Pack & { recommended?: number; autoIconUrl?: string }) {
   let list: { id: string; type: string }[] = [];
   try {
     list = await call("versions");
@@ -715,23 +739,82 @@ async function editPackModal(p?: Pack & { recommended?: number }) {
     list.unshift({ id: p.mc, type: "release" });
   }
   const channel = list.find((x) => x.id === p?.mc)?.type || "release";
+  const curIcon = p?.icon || "auto";
+  const curLoader = p?.loader || "vanilla";
+
   modal.innerHTML = `<div class="stack">
     <h2>${p ? "Настройки сборки" : "Новая сборка"}</h2>
-    <div class="row">
-      <div style="width:76px">${Dropdown("badge", Object.fromEntries(symbol.map((s) => [s, s])), p?.icon || symbol[0], "", "Значок")}</div>
-      <input class="ui-input grow" placeholder="Название сборки" id="name" maxlength="60" value="${esc(p?.name)}">
+
+    <div class="row" style="gap:12px;align-items:center">
+      <button type="button" id="pack-icon-btn" data-cmd="toggleModalIconPicker" class="pack-icon-trigger" title="Выбрать иконку сборки">
+        ${PackIcon({ icon: curIcon, loader: curLoader, autoIconUrl: p?.autoIconUrl }, 64)}
+        <span class="pack-icon-edit-badge">${icon("Pencil", 11)}</span>
+      </button>
+      <div class="stack grow" style="gap:5px">
+        <small>Название и иконка сборки</small>
+        <input class="ui-input" placeholder="Например, Create Техномагия" id="name" maxlength="60" value="${esc(p?.name)}">
+      </div>
+      <input type="hidden" id="pack-icon-val" value="${esc(curIcon)}">
     </div>
-    <div class="row">
-      ${Field("Канал", Dropdown("channel", { release: "Релизы", snapshot: "Снапшоты" }, channel))}
-      ${Field("Minecraft", '<select id="mc" class="ui-select"></select>')}
+
+    <div id="pack-icon-picker" class="icon-picker-panel" hidden>
+      <div class="row" style="gap:8px">
+        ${Button({ cmd: "pickModalIconPreset:auto", label: "Авто (из модов / загрузчика)", ico: "Sparkles", active: curIcon === "auto" })}
+        ${Button({ cmd: "pickModalIconFile", label: "Загрузить свою", ico: "ImageIcon" })}
+      </div>
+      <div class="emblem-grid">
+        ${PACK_EMBLEMS.map(
+          (em) => `<button type="button" data-cmd="pickModalIconPreset:emblem:${em.id}" class="emblem-tile ${curIcon === `emblem:${em.id}` ? "is-active" : ""}" style="--ea:${em.a};--eb:${em.b}" title="${esc(em.label)}">
+            ${icon(em.ico, 18)}
+            <span>${esc(em.label)}</span>
+          </button>`,
+        ).join("")}
+      </div>
     </div>
-    <div class="row">
-      ${Field("Загрузчик", Dropdown("loader", Object.fromEntries(loaders.map((l, i) => [l, loaderLabels[i]])), p?.loader || "vanilla"))}
-      ${Field("Версия загрузчика", `<div class="row"><input id="build" class="ui-input grow" placeholder="Автоматически" value="${esc(p?.build)}">${Button({ cmd: "fetchLoaders", label: "Список", variant: "ghost" })}</div>`)}
+
+    <div class="row" style="gap:10px;align-items:flex-end">
+      <div class="stack" style="gap:6px">
+        <small>Канал версий</small>
+        ${Segmented(
+          [
+            { id: "release", label: "Релизы" },
+            { id: "snapshot", label: "Снапшоты" },
+          ],
+          channel,
+          "pickModalChannel",
+        )}
+        <input type="hidden" id="channel" value="${esc(channel)}">
+      </div>
+      <div class="grow">${Field("Версия Minecraft", '<select id="mc" class="ui-select"></select>')}</div>
     </div>
-    <div id="loader-picks" class="row" style="gap:6px"></div>
+
+    <div class="stack" style="gap:6px">
+      <small>Загрузчик модов</small>
+      <div class="loader-pills">
+        ${loaders
+          .map((l) => {
+            const meta = LOADER_ICONS[l] || LOADER_ICONS.vanilla;
+            return `<button type="button" data-cmd="pickModalLoader:${l}" class="loader-pill ${curLoader === l ? "is-active" : ""}" style="--lc:${meta.color}">
+              ${icon(meta.ico, 16)}
+              <span>${esc(meta.label)}</span>
+            </button>`;
+          })
+          .join("")}
+      </div>
+      <input type="hidden" id="loader" value="${esc(curLoader)}">
+    </div>
+
+    <div id="loader-build-row" class="stack" style="gap:6px" ${curLoader === "vanilla" ? "hidden" : ""}>
+      <small>Версия загрузчика (пусто — автоматически)</small>
+      <div class="row">
+        <input id="build" class="ui-input grow" placeholder="Автоматически" value="${esc(p?.build)}">
+        ${Button({ cmd: "fetchLoaders", label: "Список", variant: "ghost" })}
+      </div>
+      <div id="loader-picks" class="row" style="gap:6px"></div>
+    </div>
+
     <details>
-      <summary style="cursor:pointer;font-size:12.5px;color:var(--mut)">Аккаунт, обложка, Java, RAM и параметры окна</summary>
+      <summary style="cursor:pointer;font-size:12.5px;color:var(--mut)">Дополнительно: аккаунт, обложка, RAM, Java и параметры окна</summary>
       <div class="stack" style="margin-top:12px">
         ${Field(
           "Аккаунт для запуска",
@@ -755,8 +838,11 @@ async function editPackModal(p?: Pack & { recommended?: number }) {
             : ""
         }
         ${Field(`RAM, МБ (0 = авто ${p ? "· реком. " + p.recommended + " МБ" : ""})`, `<input type="number" class="ui-input" min="0" max="${store.state.mb}" id="ram" value="${p?.ram || 0}">`)}
-        <input id="java" class="ui-input" readonly value="${esc(p?.java)}" placeholder="Java автоматически (подбор Mojang)">
-        <div class="row">${Button({ cmd: "pickJava", label: "Указать java.exe" })}${Button({ cmd: "auto", label: "Авто", variant: "ghost" })}</div>
+        <div class="row" style="gap:6px">
+          <input id="java" class="ui-input grow" readonly value="${esc(p?.java)}" placeholder="Java автоматически (подбор Mojang)">
+          ${Button({ cmd: "pickJava", label: "Указать" })}
+          ${Button({ cmd: "auto", label: "Авто", variant: "ghost" })}
+        </div>
         ${Field("Аргументы JVM", `<input id="jvmArgs" class="ui-input" maxlength="500" placeholder="-XX:+UseG1GC" value="${esc(p?.jvmArgs)}">`)}
         <div class="row">
           ${Field("Ширина окна (0 = авто)", `<input type="number" class="ui-input" min="0" max="7680" id="winW" value="${p?.windowWidth || 0}">`)}
@@ -765,13 +851,16 @@ async function editPackModal(p?: Pack & { recommended?: number }) {
       </div>
     </details>
     <small class="danger" id="error"></small>
-    <div class="split">${Button({ cmd: "cancel", label: "Отмена" })}${Button({ cmd: "savePack", label: p ? "Сохранить" : "Создать", ico: "Check", variant: "primary" })}</div>
+    <div class="split">${Button({ cmd: "cancel", label: "Отмена" })}${Button({ cmd: "savePack", label: p ? "Сохранить" : "Создать сборку", ico: "Check", variant: "primary" })}</div>
   </div>`;
+
   modal.dataset.id = p?.id || "";
+  modal.dataset.autoIcon = p?.autoIconUrl || "";
   const fill = () => {
     const mcEl = $("#mc");
+    const ch = val("channel") || "release";
     mcEl.innerHTML = list
-      .filter((x) => x.type === val("channel"))
+      .filter((x) => x.type === ch)
       .map(
         (x) =>
           `<option value="${esc(x.id)}" ${x.id === p?.mc ? "selected" : ""}>${esc(x.id)}</option>`,
@@ -779,13 +868,44 @@ async function editPackModal(p?: Pack & { recommended?: number }) {
       .join("");
   };
   fill();
-  $("#channel").onchange = fill;
-  $("#loader").onchange = () => {
-    $<HTMLInputElement>("#build").value = "";
-    $("#loader-picks").replaceChildren();
-  };
   modal.showModal();
   $("#name").focus();
+}
+
+function openExportModal() {
+  const p = currentPack();
+  if (!p) return;
+  modal.innerHTML = `<div class="stack">
+    <h2>Экспорт «${esc(p.name)}»</h2>
+    <p>Выберите удобный формат: лёгкий манифест для друзей или автономный архив со всеми модами.</p>
+    <div class="export-choices">
+      <button type="button" data-cmd="exportMode:light" class="ui-card spotlight export-choice">
+        <div class="row" style="gap:10px">
+          <span class="pack-badge" style="width:42px;height:42px;color:var(--a);background:var(--tint)">${icon("Sparkles", 18)}</span>
+          <div class="grow" style="text-align:left">
+            <strong>Лёгкий манифест (.shdwn)</strong>
+            <div class="tag is-ok" style="margin-top:4px">Рекомендуется · ~50 КБ</div>
+          </div>
+        </div>
+        <small>Сохраняет настройки сборки, папку config/ и список модов (Modrinth/CurseForge). При импорте у друга моды скачаются автоматически.</small>
+      </button>
+      <button type="button" data-cmd="exportMode:full" class="ui-card spotlight export-choice">
+        <div class="row" style="gap:10px">
+          <span class="pack-badge" style="width:42px;height:42px;color:var(--b);background:var(--tint-b)">${icon("Archive", 18)}</span>
+          <div class="grow" style="text-align:left">
+            <strong>Полный оффлайн-архив (.zip)</strong>
+            <div class="tag" style="margin-top:4px">Автономный</div>
+          </div>
+        </div>
+        <small>Включает все .jar-файлы модов, ресурспаки, шейдеры и конфиги. Подходит для запуска и передачи без интернета.</small>
+      </button>
+    </div>
+    <div class="split">
+      <span></span>
+      ${Button({ cmd: "cancel", label: "Отмена" })}
+    </div>
+  </div>`;
+  modal.showModal();
 }
 
 async function showProjectInfoModal(item: any, argCmd: string) {
@@ -834,17 +954,18 @@ function readFilters() {
 }
 
 async function saveAutoSettings(showToast = true) {
-  const payload = {
-    theme: val("set-theme"),
+  const ramEl = document.querySelector<HTMLInputElement>("#set-ram");
+  const payload: Record<string, unknown> = {
     color: val("set-color"),
-    motion: $<HTMLInputElement>("#set-motion").checked,
-    lowSpec: $<HTMLInputElement>("#set-lowSpec").checked,
+    adaptiveGlow: $<HTMLInputElement>("#set-adaptiveGlow")?.checked ?? true,
+    motion: $<HTMLInputElement>("#set-motion")?.checked ?? true,
+    lowSpec: $<HTMLInputElement>("#set-lowSpec")?.checked ?? false,
     backupLimit: Number(val("set-backupLimit") || 10),
-    closeAction: val("set-closeAction"),
-    launchAction: val("set-launchAction"),
-    defaultRam: Number(val("set-ram") || 0),
     discordRpc: $<HTMLInputElement>("#set-discordRpc")?.checked ?? true,
   };
+  if (ramEl && store.customRamOpen) {
+    payload.defaultRam = Number(ramEl.value || 0);
+  }
   await call("saveSettings", payload);
   await render();
   if (showToast) notify("Сохранено", "success");
@@ -874,6 +995,74 @@ async function act(code: string) {
     case "togglePackMenu": {
       const menu = document.querySelector<HTMLElement>("#pack-more-menu");
       if (menu) menu.hidden = !menu.hidden;
+      return;
+    }
+    case "toggleSettingsMenu": {
+      const menu = document.querySelector<HTMLElement>("#settings-more-menu");
+      if (menu) menu.hidden = !menu.hidden;
+      return;
+    }
+    case "toggleModalIconPicker": {
+      const pk = document.querySelector<HTMLElement>("#pack-icon-picker");
+      if (pk) pk.hidden = !pk.hidden;
+      return;
+    }
+    case "pickModalIconPreset": {
+      const hidden = $<HTMLInputElement>("#pack-icon-val");
+      hidden.value = arg || "auto";
+      const btn = document.querySelector<HTMLElement>("#pack-icon-btn");
+      if (btn) {
+        btn.innerHTML = `${PackIcon({ icon: hidden.value, loader: val("loader"), autoIconUrl: modal.dataset.autoIcon || "" }, 64)}<span class="pack-icon-edit-badge">${icon("Pencil", 11)}</span>`;
+      }
+      document.querySelectorAll<HTMLElement>("#pack-icon-picker [data-cmd^='pickModalIconPreset:']").forEach((el) => {
+        el.classList.toggle("is-active", el.dataset.cmd === `pickModalIconPreset:${hidden.value}`);
+      });
+      const pk = document.querySelector<HTMLElement>("#pack-icon-picker");
+      if (pk) pk.hidden = true;
+      return;
+    }
+    case "pickModalIconFile": {
+      const chosen = await call("pickPackIcon");
+      if (!chosen) return;
+      const hidden = $<HTMLInputElement>("#pack-icon-val");
+      hidden.value = chosen;
+      const btn = document.querySelector<HTMLElement>("#pack-icon-btn");
+      if (btn) {
+        btn.innerHTML = `${PackIcon({ icon: chosen, loader: val("loader"), autoIconUrl: modal.dataset.autoIcon || "" }, 64)}<span class="pack-icon-edit-badge">${icon("Pencil", 11)}</span>`;
+      }
+      const pk = document.querySelector<HTMLElement>("#pack-icon-picker");
+      if (pk) pk.hidden = true;
+      return;
+    }
+    case "pickModalChannel": {
+      const chInput = $<HTMLInputElement>("#channel");
+      chInput.value = arg || "release";
+      document.querySelectorAll<HTMLElement>("[data-cmd^='pickModalChannel:']").forEach((el) => {
+        el.classList.toggle("is-active", el.dataset.cmd === `pickModalChannel:${chInput.value}`);
+      });
+      const versionsList = (await call("versions")) as { id: string; type: string }[];
+      $("#mc").innerHTML = versionsList
+        .filter((x) => x.type === chInput.value)
+        .map((x) => `<option value="${esc(x.id)}">${esc(x.id)}</option>`)
+        .join("");
+      return;
+    }
+    case "pickModalLoader": {
+      const ldr = $<HTMLInputElement>("#loader");
+      ldr.value = arg || "vanilla";
+      document.querySelectorAll<HTMLElement>("[data-cmd^='pickModalLoader:']").forEach((el) => {
+        el.classList.toggle("is-active", el.dataset.cmd === `pickModalLoader:${ldr.value}`);
+      });
+      const buildRow = document.querySelector<HTMLElement>("#loader-build-row");
+      if (buildRow) buildRow.hidden = ldr.value === "vanilla";
+      $<HTMLInputElement>("#build").value = "";
+      $("#loader-picks").replaceChildren();
+      if (val("pack-icon-val") === "auto") {
+        const btn = document.querySelector<HTMLElement>("#pack-icon-btn");
+        if (btn) {
+          btn.innerHTML = `${PackIcon({ icon: "auto", loader: ldr.value, autoIconUrl: modal.dataset.autoIcon || "" }, 64)}<span class="pack-icon-edit-badge">${icon("Pencil", 11)}</span>`;
+        }
+      }
       return;
     }
     case "nav":
@@ -975,6 +1164,7 @@ async function act(code: string) {
         key: item.key,
         name: item.name,
         cover: item.gallery || item.image || "",
+        icon: item.image || "auto",
       });
       if (modal.open) modal.close();
       store.popoverOpen = true;
@@ -1009,9 +1199,16 @@ async function act(code: string) {
       await call("select", arg);
       await call("open", "logs");
       return;
+    case "exportModal":
+      openExportModal();
+      return;
     case "exportPack":
       await call("select", arg);
-      message = await call("export");
+      openExportModal();
+      return;
+    case "exportMode":
+      modal.close();
+      message = await call("export", { mode: arg === "full" ? "full" : "light" });
       break;
     case "deletePackById":
       message = await call("deletePack", arg);
@@ -1054,7 +1251,7 @@ async function act(code: string) {
       message = await call("pack", {
         id: modal.dataset.id,
         name: val("name") || "Minecraft " + val("mc"),
-        icon: val("badge"),
+        icon: val("pack-icon-val") || "auto",
         loader: val("loader"),
         mc: val("mc"),
         build: val("loader") === "vanilla" ? "" : val("build"),
@@ -1135,6 +1332,7 @@ async function act(code: string) {
           store.filter.type === "modpack"
             ? item.gallery || item.image || ""
             : undefined,
+        icon: store.filter.type === "modpack" ? item.image || "auto" : undefined,
       });
       if (modal.open) modal.close();
       if (message) {
@@ -1310,10 +1508,43 @@ async function act(code: string) {
       await call("saveSettings", { color: arg });
       message = "Сохранено";
       break;
+    case "setTheme":
+      await call("saveSettings", { theme: arg });
+      message = "Сохранено";
+      break;
+    case "setDensity":
+      await call("saveSettings", { density: arg });
+      message = "Сохранено";
+      break;
+    case "setFont":
+      await call("saveSettings", { fontStyle: arg });
+      message = "Сохранено";
+      break;
+    case "setCloseAction":
+      await call("saveSettings", { closeAction: arg });
+      message = "Сохранено";
+      break;
+    case "setLaunchAction":
+      await call("saveSettings", { launchAction: arg });
+      message = "Сохранено";
+      break;
+    case "setRamPreset":
+      if (arg === "custom") {
+        store.customRamOpen = true;
+        break;
+      }
+      store.customRamOpen = false;
+      await call("saveSettings", { defaultRam: Number(arg) || 0 });
+      message = "Сохранено";
+      break;
     case "reset":
+      store.customRamOpen = false;
       await call("saveSettings", {
         theme: "night",
         color: "#9d7bff",
+        adaptiveGlow: true,
+        density: "default",
+        fontStyle: "sans",
         motion: true,
         lowSpec: false,
         bgOpacity: 0.24,
@@ -1500,8 +1731,16 @@ api.progress((payload: ProgressPayload | string) => {
   syncHomePlayButton();
 });
 
+const notifiedQueueIds = new Set<string>();
+
 api.queue((itemsList: QueueItem[]) => {
   store.queue = itemsList || [];
+  for (const q of store.queue) {
+    if (q.status === "done" && q.message && !notifiedQueueIds.has(q.id)) {
+      notifiedQueueIds.add(q.id);
+      notify(q.message, "success");
+    }
+  }
   renderTitlebar();
   renderPopover();
   renderDownloadDock();
@@ -1572,8 +1811,9 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (!target.closest(".menu-anchor")) {
-    const menu = document.querySelector<HTMLElement>("#pack-more-menu");
-    if (menu) menu.hidden = true;
+    document.querySelectorAll<HTMLElement>(".menu-drop").forEach((m) => {
+      m.hidden = true;
+    });
   }
   if (!target.closest("#ctx-menu")) hideContextMenu(ctxMenu);
   if (
@@ -1731,7 +1971,7 @@ document.addEventListener("contextmenu", (e) => {
     { label: "Настроить", cmd: `editPack:${id}`, ico: "SlidersHorizontal" },
     { type: "sep" },
     { label: "Копия сборки", cmd: `clonePack:${id}`, ico: "Copy" },
-    { label: "Экспорт (.shdwn)", cmd: `exportPack:${id}`, ico: "ArrowUpFromLine" },
+    { label: "Экспорт сборки…", cmd: `exportPack:${id}`, ico: "ArrowUpFromLine" },
     { label: "Папка сборки", cmd: `openPackDir:${id}`, ico: "FolderOpen" },
     { label: "Логи", cmd: `openPackLogs:${id}`, ico: "FileText" },
     { type: "sep" },
@@ -1748,9 +1988,46 @@ document.addEventListener("change", (e) => {
     void run(() => act("refreshShots"));
   }
   if (t.id === "source" || t.id === "sort") void run(() => act(t.id));
+  if (t.id === "set-color-hex" && /^#[\da-f]{6}$/i.test(t.value.trim())) {
+    const c = t.value.trim().toLowerCase();
+    const picker = document.querySelector<HTMLInputElement>("#set-color");
+    if (picker) picker.value = c;
+    void run(() => saveAutoSettings(true));
+  }
   if (t.classList.contains("auto-setting") || t.dataset.change === "auto-setting") {
     void run(() => saveAutoSettings(true));
   }
+});
+
+// Drag & Drop файлов (.jar / .zip) в папку текущей сборки
+document.addEventListener("dragover", (e) => {
+  const zone = (e.target as HTMLElement)?.closest<HTMLElement>("#pack-drop-zone");
+  if (!zone) return;
+  e.preventDefault();
+  zone.closest(".drop-card")?.classList.add("is-dragover");
+});
+
+document.addEventListener("dragleave", (e) => {
+  const zone = (e.target as HTMLElement)?.closest<HTMLElement>("#pack-drop-zone");
+  if (!zone) return;
+  zone.closest(".drop-card")?.classList.remove("is-dragover");
+});
+
+document.addEventListener("drop", (e) => {
+  const zone = (e.target as HTMLElement)?.closest<HTMLElement>("#pack-drop-zone");
+  if (!zone) return;
+  e.preventDefault();
+  zone.closest(".drop-card")?.classList.remove("is-dragover");
+  const dir = zone.dataset.dropDir || "mods";
+  const dropped = [...(e.dataTransfer?.files || [])]
+    .map((f) => api.getFilePath?.(f) || "")
+    .filter(Boolean);
+  if (!dropped.length) return;
+  void run(async () => {
+    const msg = await call("dropFiles", { dir, paths: dropped });
+    await render();
+    if (msg) notify(String(msg), "success");
+  });
 });
 
 document.addEventListener("input", (e) => {

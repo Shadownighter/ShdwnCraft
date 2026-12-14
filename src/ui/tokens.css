@@ -1,6 +1,7 @@
 :root {
   color-scheme: dark;
   --a: #9d7bff;
+  --glow-a: var(--a);
   --b: #44e2ed;
   --bg: #090b12;
   --bg-elev: #0f121d;
@@ -18,10 +19,16 @@
   --ok: #5be0a8;
   --warn: #f4be6a;
   --err: #ff7e97;
-  --tint: color-mix(in srgb, var(--a) 15%, transparent);
+  --tint: color-mix(in srgb, var(--glow-a) 15%, transparent);
   --tint-b: color-mix(in srgb, var(--b) 14%, transparent);
-  --glow: 0 8px 28px color-mix(in srgb, var(--a) 30%, transparent);
+  --glow: 0 8px 28px color-mix(in srgb, var(--glow-a) 30%, transparent);
   --bg-opacity: 0.24;
+  --card-pad: 18px;
+  --grid-gap: 14px;
+  --row-pad: 10px 12px;
+  --hero-min-h: 365px;
+  --font-display: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, monospace;
   --r-sm: 8px;
   --r-md: 12px;
   --r-lg: 16px;
@@ -62,4 +69,26 @@
   --surface-soft: rgba(17, 16, 29, 0.88);
   --mut: #9f99bd;
   --b: #68f0ff;
+}
+
+:root[data-theme="charcoal"] {
+  --bg: #0e0e11;
+  --bg-elev: #151519;
+  --surface: #1d1d22;
+  --surface-hover: #25252c;
+  --surface-soft: rgba(29, 29, 34, 0.88);
+  --mut: #a4a4b0;
+  --b: #f4be6a;
+}
+
+:root[data-density="compact"] {
+  --card-pad: 13px;
+  --grid-gap: 10px;
+  --row-pad: 7px 10px;
+  --hero-min-h: 320px;
+  font-size: 13.5px;
+}
+
+:root[data-font="gaming"] {
+  --font-display: "Bahnschrift", "Cascadia Mono", Consolas, sans-serif;
 }
