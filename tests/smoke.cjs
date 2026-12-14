@@ -303,12 +303,26 @@ const TINY_PNG = Buffer.from(
       await w.locator('[data-cmd="togglePopover"]').first().click();
     }
 
-    // Проверка избранного и компактного окна (1366x768 @ 125% DPI ~ 1090x610)
+    // Проверка избранного, сброса кнопки «Играть» при отмене и компактного окна (1366x768 @ 125% DPI ~ 1090x610)
     await w.setViewportSize({ width: 1090, height: 610 });
     const activePackId = await w.locator("#choose").inputValue();
     await click("favPack:" + activePackId);
     await click("nav:House");
     await check("Мир №1");
+    await app.evaluate(({ BrowserWindow }) => {
+      const mw = BrowserWindow.getAllWindows()[0];
+      mw.webContents.send("progress", {
+        text: "Загрузка библиотек…",
+        stage: "install",
+        percent: 35,
+      });
+    });
+    await w.locator('.home-hero .play-btn[data-cmd="play"]:has-text("Загрузка библиотек…")').waitFor();
+    await w.locator('.home-hero .play-btn .play-btn-bar').waitFor();
+    await w.locator('#download-dock [data-cmd="cancelOp"]').click();
+    await w.locator("#download-dock").waitFor({ state: "hidden" });
+    await w.locator('.home-hero .play-btn[data-cmd="play"]:has-text("Играть")').waitFor();
+    assert.equal(await w.locator('.home-hero .play-btn .play-btn-bar').count(), 0);
     const overflow = await w.evaluate(() => {
       const m = document.querySelector("main");
       return m ? m.scrollWidth - m.clientWidth : 0;

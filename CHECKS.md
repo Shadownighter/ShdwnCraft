@@ -17,7 +17,7 @@
 
 | Проверка | Сценарий | Результат | Примечания |
 |---|---|---|---|
-| Сборка дистрибутива | `npm run win` | **PASS** | `tsc`, `vite`, `esbuild`, `electron-builder --dir`, NSIS 3.13 (`ShdwnCraft-Setup-1.0.0-rc.1.exe`, 171 049 212 Б), `latest.yml`, `SHA256SUMS` |
+| Сборка дистрибутива | `npm run win` | **PASS** | `tsc`, `vite`, `esbuild`, `electron-builder --dir`, NSIS 3.13 (`ShdwnCraft-Setup-1.0.0-rc.1.exe`, 171 049 258 Б), `latest.yml`, `SHA256SUMS` |
 | Установка в путь с кириллицей и пробелами | `pwsh -File ./tests/windows.ps1` (`D:\ShdwnCraft\_verify\ShdwnCraft Тест`) | **PASS** | Сверка SHA-512 с `latest.yml`, тихая установка, встроенный `python.exe` (`export` + `inspectArchive` + `import`), открытие окна `ShdwnCraft`, полное удаление |
 | Обновление поверх 0.2.0 | Тихая установка `0.2.0` → создание данных 0.2.0 и мира → установка `1.0.0-rc.1` поверх → запуск → удаление | **PASS** | В реестре обновлено `DisplayVersion = 1.0.0-rc.1`, `library.json` и `saves/MyWorld/level.dat` сохранены до и после удаления |
 | Обновления (локальный HTTP-тест) | `SHD_UPDATE_TEST_URL` + локальный HTTP-сервер | **PASS (частично)** | Подтверждены состояния «не настроен» (`not-configured`), «доступно» (`available 9.9.9`) и отказ при подменённом `SHA-512` (`Ошибка загрузки или проверки SHA-512`). Загрузка фиктивного не-PE бинарника ожидаемо не доходит до финальной установки реального подписанного EXE. |

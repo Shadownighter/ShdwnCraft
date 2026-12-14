@@ -689,6 +689,7 @@ async function run(fn: () => Promise<void>) {
     renderSidebar();
     renderPopover();
     renderDownloadDock();
+    syncHomePlayButton();
   }
 }
 
@@ -1442,22 +1443,25 @@ async function act(code: string) {
   if (message) notify(typeof message === "string" ? message : "Готово", "success");
 }
 
-// События от главного процесса
-api.progress((payload: ProgressPayload | string) => {
-  store.lastProgress = typeof payload === "string" ? { text: payload } : payload;
-  renderTitlebar();
-  renderPopover();
-  renderDownloadDock();
-  const playBtn = document.querySelector<HTMLElement>(".home-hero .play-btn");
-  if (playBtn && store.page === "House") {
-    const bar = playBtn.querySelector<HTMLElement>(".play-btn-bar");
-    if (!store.lastProgress.text) {
-      bar?.remove();
-      return;
-    }
-    const span = playBtn.querySelector("span");
+function syncHomePlayButton() {
+  if (store.page !== "House") return;
+  const playBtn = document.querySelector<HTMLButtonElement>(
+    '.home-hero .play-btn[data-cmd="play"]',
+  );
+  if (!playBtn) return;
+  const span = playBtn.querySelector("span");
+  const bar = playBtn.querySelector<HTMLElement>(".play-btn-bar");
+  if (store.state?.playing) {
+    if (span) span.textContent = "Игра запущена";
+    playBtn.disabled = true;
+    bar?.remove();
+    return;
+  }
+  playBtn.disabled = false;
+  if (store.lastProgress.text) {
     if (span) span.textContent = store.lastProgress.text;
     if (typeof store.lastProgress.percent === "number") {
+      const pct = Math.max(0, Math.min(100, store.lastProgress.percent));
       const targetBar =
         bar ||
         (() => {
@@ -1466,9 +1470,23 @@ api.progress((payload: ProgressPayload | string) => {
           playBtn.appendChild(el);
           return el;
         })();
-      targetBar.style.width = `${store.lastProgress.percent}%`;
+      targetBar.style.width = `${pct}%`;
+    } else {
+      bar?.remove();
     }
+    return;
   }
+  if (span) span.textContent = "Играть";
+  bar?.remove();
+}
+
+// События от главного процесса
+api.progress((payload: ProgressPayload | string) => {
+  store.lastProgress = typeof payload === "string" ? { text: payload } : payload;
+  renderTitlebar();
+  renderPopover();
+  renderDownloadDock();
+  syncHomePlayButton();
 });
 
 api.queue((itemsList: QueueItem[]) => {
@@ -1492,6 +1510,7 @@ api.onPlayingState?.(({ playing }: { playing: boolean }) => {
   if (store.state) store.state.playing = playing;
   renderTitlebar();
   renderSidebar();
+  syncHomePlayButton();
 });
 
 api.onNavigate?.((page: RouteId) => {
@@ -1582,6 +1601,7 @@ document.addEventListener("click", (e) => {
       renderTitlebar();
       renderPopover();
       renderDownloadDock();
+      syncHomePlayButton();
     });
     return;
   }
