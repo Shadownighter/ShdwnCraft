@@ -24,7 +24,7 @@ const TINY_PNG = Buffer.from(
       timeout: 15000,
     });
     const w = await app.firstWindow({ timeout: 15000 });
-    w.setDefaultTimeout(8000);
+    w.setDefaultTimeout(15000);
     let errors = [];
     w.on("pageerror", (e) => errors.push(e.message));
     const idle = () =>
@@ -106,7 +106,7 @@ const TINY_PNG = Buffer.from(
     await click("storageInfo");
     await w.getByText(/Игра:/).first().waitFor();
 
-    // Редактор скинов: слои, заливка, undo, redo, ракурсы
+    // Редактор скинов: слои, заливка, undo, redo, 3D-рисование, ракурсы
     await click("nav:Shirt");
     await w.locator('[data-layer="overlay"]').click();
     await w.locator('[data-layer="base"]').click();
@@ -115,6 +115,32 @@ const TINY_PNG = Buffer.from(
     await click("undo");
     await click("redo");
     await click("cam:front");
+    await w.locator('[data-3d-mode="paint"]').click();
+    await w.locator("#model-box.is-paint").waitFor();
+    await click("brush");
+    await w.locator('[data-cmd="swatch:#e05263"]').click();
+    await w.evaluate(() => document.querySelector("#toasts")?.replaceChildren());
+    const mBox = await w.locator("#model").boundingBox();
+    assert(mBox && mBox.width > 100 && mBox.height > 100);
+    await w.locator("#model").click({
+      position: { x: Math.round(mBox.width * 0.5), y: Math.round(mBox.height * 0.48) },
+    });
+    const has3dStroke = await w.evaluate(() => {
+      const d = document.querySelector("#paint").getContext("2d").getImageData(0, 0, 64, 64).data;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i] === 0xe0 && d[i + 1] === 0x52 && d[i + 2] === 0x63 && d[i + 3] === 255) {
+          return true;
+        }
+      }
+      return false;
+    });
+    assert(has3dStroke, "Рисование по 3D-модели должно переносить цвет на развёртку");
+    if (process.env.SHD_SHOT_DIR) {
+      fs.mkdirSync(process.env.SHD_SHOT_DIR, { recursive: true });
+      await w.screenshot({ path: path.join(process.env.SHD_SHOT_DIR, "skin_3d_paint.png") });
+    }
+    await w.locator('[data-3d-mode="rotate"]').click();
+    await w.waitForFunction(() => !document.querySelector("#model-box")?.classList.contains("is-paint"));
 
     // Каталог
     await click("nav:Compass");

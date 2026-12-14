@@ -1,4 +1,6 @@
 import { SkinViewer, WalkingAnimation } from "skinview3d";
+import { MOUSE, Raycaster, Vector2, type Mesh, type Object3D } from "three";
+import { uvToSkinPixel } from "../skin-uv";
 import { Button, Card, Dropdown } from "../components";
 import { currentUser } from "../store";
 
@@ -8,6 +10,7 @@ let history: { base: ImageData; over: ImageData }[] = [];
 let redoStack: { base: ImageData; over: ImageData }[] = [];
 let toolMode: "brush" | "erase" | "fill" | "dropper" = "brush";
 let activeLayer: "base" | "overlay" = "base";
+let mode3d: "rotate" | "paint" = "rotate";
 let viewer: SkinViewer | undefined;
 let userEdited = false;
 let lastLoadedSkinSig = "";
@@ -92,8 +95,14 @@ export function renderSkins(): string {
 
     ${Card(`
       <div class="stack">
-        <h3>3D-предпросмотр</h3>
-        <div style="display:grid;place-items:center">
+        <div class="split">
+          <h3>3D-предпросмотр</h3>
+          <div class="ui-tabs" role="group" aria-label="Режим 3D">
+            <button type="button" data-3d-mode="rotate" class="ui-tab is-active">Вращать</button>
+            <button type="button" data-3d-mode="paint" class="ui-tab">Рисовать 3D</button>
+          </div>
+        </div>
+        <div class="model-box" id="model-box">
           <canvas id="model"></canvas>
         </div>
         <div class="row" style="gap:6px">
@@ -106,7 +115,7 @@ export function renderSkins(): string {
           <label class="row" style="gap:7px;cursor:pointer"><input id="walk-toggle" type="checkbox" class="ui-switch"> <small>Ходьба</small></label>
           <label class="row" style="gap:7px;cursor:pointer"><input id="slim-toggle" type="checkbox" class="ui-switch"> <small>Тонкие руки</small></label>
         </div>
-        <small id="hint">Потяните мышью для вращения модели.</small>
+        <small id="hint">ЛКМ — вращать модель. Выберите «Рисовать 3D», чтобы рисовать прямо по скину.</small>
         <div class="row">
           ${Button({ cmd: "importSkinBtn", label: "Импорт PNG", ico: "FolderOpen" })}
           <input id="png" type="file" accept="image/png" hidden>
@@ -241,6 +250,7 @@ export function mountSkinStudio(
 
   toolMode = "brush";
   activeLayer = "base";
+  mode3d = "rotate";
   let cachedSteveUrl = defaultSteveUrl;
   let loadSeq = 0;
 
@@ -278,11 +288,12 @@ export function mountSkinStudio(
 
   composeView();
 
+  const modelCanvas = document.querySelector<HTMLCanvasElement>("#model")!;
   try {
     viewer = new SkinViewer({
-      canvas: document.querySelector<HTMLCanvasElement>("#model")!,
-      width: 260,
-      height: 280,
+      canvas: modelCanvas,
+      width: 276,
+      height: 296,
       skin: mergeCanvas,
     });
     viewer.controls.enableZoom = true;
@@ -294,10 +305,24 @@ export function mountSkinStudio(
 
   const curCtx = () => (activeLayer === "base" ? baseCtx : overCtx);
 
-  function sync() {
+  function sync(fast = false) {
     skinBaseData = baseCtx.getImageData(0, 0, 64, 64);
     skinOverlayData = overCtx.getImageData(0, 0, 64, 64);
     composeView();
+    if (
+      fast &&
+      viewer?.playerObject?.skin?.map &&
+      viewer.skinCanvas.width === 64 &&
+      viewer.skinCanvas.height === 64
+    ) {
+      const sctx = viewer.skinCanvas.getContext("2d");
+      if (sctx) {
+        sctx.clearRect(0, 0, 64, 64);
+        sctx.drawImage(mergeCanvas, 0, 0);
+        viewer.playerObject.skin.map.needsUpdate = true;
+        return;
+      }
+    }
     const slim = document.querySelector<HTMLInputElement>("#slim-toggle")?.checked;
     viewer?.loadSkin(mergeCanvas, { model: slim ? "slim" : "default" });
   }
@@ -396,11 +421,11 @@ export function mountSkinStudio(
     targetCtx.putImageData(img, 0, 0);
   }
 
-  function applyPixel(x: number, y: number) {
+  function applyPixel(x: number, y: number, allowMirror = true) {
     const sz = Number(
       document.querySelector<HTMLSelectElement>("#brush-size")?.value || 1,
     );
-    const sym = document.querySelector<HTMLInputElement>("#sym-x")?.checked;
+    const sym = allowMirror && document.querySelector<HTMLInputElement>("#sym-x")?.checked;
     const ink = document.querySelector<HTMLInputElement>("#ink")?.value || "#9d7bff";
     const targetCtx = curCtx();
     const drawAt = (px: number, py: number) => {
@@ -415,13 +440,17 @@ export function mountSkinStudio(
     if (sym) drawAt(63 - x - (sz - 1), y);
   }
 
-  function paint(e: PointerEvent, click = false) {
-    const b = c.getBoundingClientRect();
-    const x = Math.max(0, Math.min(63, Math.floor(((e.clientX - b.left) * 64) / b.width)));
-    const y = Math.max(0, Math.min(63, Math.floor(((e.clientY - b.top) * 64) / b.height)));
+  function applyToolAt(
+    x: number,
+    y: number,
+    click: boolean,
+    isDropper: boolean,
+    allowMirror: boolean,
+    fastSync: boolean,
+  ) {
     const coords = document.querySelector("#coords");
     if (coords) coords.textContent = `${x}, ${y}`;
-    if (e.buttons === 2 || (toolMode === "dropper" && e.buttons === 1)) {
+    if (isDropper) {
       const px = curCtx().getImageData(x, y, 1, 1).data;
       const ink = document.querySelector<HTMLInputElement>("#ink");
       if (ink) {
@@ -430,17 +459,27 @@ export function mountSkinStudio(
       }
       return;
     }
-    if (e.buttons !== 1) return;
     if (toolMode === "fill") {
       if (click) {
         const ink = document.querySelector<HTMLInputElement>("#ink")?.value || "#9d7bff";
         floodFill(x, y, ink);
-        sync();
+        sync(fastSync);
       }
       return;
     }
-    applyPixel(x, y);
-    sync();
+    applyPixel(x, y, allowMirror);
+    sync(fastSync);
+  }
+
+  function paint(e: PointerEvent, click = false) {
+    const b = c.getBoundingClientRect();
+    const x = Math.max(0, Math.min(63, Math.floor(((e.clientX - b.left) * 64) / b.width)));
+    const y = Math.max(0, Math.min(63, Math.floor(((e.clientY - b.top) * 64) / b.height)));
+    const coords = document.querySelector("#coords");
+    if (coords) coords.textContent = `${x}, ${y}`;
+    const dropper = e.buttons === 2 || (toolMode === "dropper" && e.buttons === 1);
+    if (!dropper && e.buttons !== 1) return;
+    applyToolAt(x, y, click, dropper, true, false);
   }
 
   c.oncontextmenu = (e) => e.preventDefault();
@@ -450,6 +489,118 @@ export function mountSkinStudio(
     paint(e, true);
   };
   c.onpointermove = (e) => paint(e, false);
+
+  // Прямое рисование на 3D-модели (raycast в UV-пиксели 64×64)
+  const raycaster = new Raycaster();
+  const ndc = new Vector2();
+  let painting3d = false;
+  let pushed3d = false;
+  let last3dKey = "";
+
+  function getTargetMeshes(): Object3D[] {
+    if (!viewer) return [];
+    const sk = viewer.playerObject.skin;
+    const parts = [sk.head, sk.body, sk.rightArm, sk.leftArm, sk.rightLeg, sk.leftLeg];
+    return parts.map((p) => (activeLayer === "base" ? p.innerLayer : p.outerLayer));
+  }
+
+  function pick3dPixel(e: PointerEvent): { x: number; y: number } | null {
+    if (!viewer) return null;
+    const rect = modelCanvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    viewer.playerObject.updateMatrixWorld(true);
+    raycaster.setFromCamera(ndc, viewer.camera);
+    const hits = raycaster.intersectObjects(getTargetMeshes(), true);
+    const hit = hits.find((h) => h.uv && h.face && h.object.visible);
+    if (!hit || !hit.uv || !hit.face) return null;
+    const mesh = hit.object as Mesh;
+    const uvAttr = mesh.geometry?.attributes?.uv;
+    if (!uvAttr) return uvToSkinPixel(hit.uv.x, hit.uv.y, 0, 1, 0, 1, 64);
+    const ua = uvAttr.getX(hit.face.a);
+    const ub = uvAttr.getX(hit.face.b);
+    const uc = uvAttr.getX(hit.face.c);
+    const va = uvAttr.getY(hit.face.a);
+    const vb = uvAttr.getY(hit.face.b);
+    const vc = uvAttr.getY(hit.face.c);
+    return uvToSkinPixel(
+      hit.uv.x,
+      hit.uv.y,
+      Math.min(ua, ub, uc),
+      Math.max(ua, ub, uc),
+      Math.min(va, vb, vc),
+      Math.max(va, vb, vc),
+      64,
+    );
+  }
+
+  function set3dMode(next: "rotate" | "paint") {
+    mode3d = next;
+    document
+      .querySelectorAll<HTMLElement>("[data-3d-mode]")
+      .forEach((b) => b.classList.toggle("is-active", b.dataset["3dMode"] === next));
+    document.querySelector("#model-box")?.classList.toggle("is-paint", next === "paint");
+    const hint = document.querySelector("#hint");
+    if (hint && viewer) {
+      hint.textContent =
+        next === "paint"
+          ? "ЛКМ — рисовать по 3D-модели, ПКМ — вращать, колёсико — приблизить."
+          : "ЛКМ — вращать модель. Выберите «Рисовать 3D», чтобы рисовать прямо по скину.";
+    }
+    if (viewer?.controls) {
+      viewer.controls.mouseButtons =
+        next === "paint"
+          ? { LEFT: null as any, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.ROTATE }
+          : { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.ROTATE };
+    }
+  }
+
+  document.querySelectorAll<HTMLElement>("[data-3d-mode]").forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      set3dMode((btn.dataset["3dMode"] as "rotate" | "paint") || "rotate");
+    };
+  });
+
+  modelCanvas.oncontextmenu = (e) => e.preventDefault();
+  modelCanvas.onpointerdown = (e) => {
+    if (mode3d !== "paint" || e.button !== 0) return;
+    painting3d = true;
+    pushed3d = false;
+    last3dKey = "";
+    const px = pick3dPixel(e);
+    if (!px) return;
+    if (toolMode !== "dropper") {
+      push();
+      pushed3d = true;
+    }
+    last3dKey = `${px.x},${px.y}`;
+    applyToolAt(px.x, px.y, true, toolMode === "dropper", false, true);
+  };
+  modelCanvas.onpointermove = (e) => {
+    if (mode3d !== "paint") return;
+    const px = pick3dPixel(e);
+    if (!px) return;
+    const coords = document.querySelector("#coords");
+    if (coords) coords.textContent = `${px.x}, ${px.y}`;
+    if (!painting3d || !(e.buttons & 1)) return;
+    const key = `${px.x},${px.y}`;
+    if (key === last3dKey) return;
+    last3dKey = key;
+    if (!pushed3d && toolMode !== "dropper") {
+      push();
+      pushed3d = true;
+    }
+    applyToolAt(px.x, px.y, false, toolMode === "dropper", false, true);
+  };
+  const end3dStroke = () => {
+    painting3d = false;
+    pushed3d = false;
+    last3dKey = "";
+  };
+  modelCanvas.onpointerup = end3dStroke;
+  modelCanvas.onpointercancel = end3dStroke;
 
   document.querySelectorAll<HTMLButtonElement>("[data-layer]").forEach((btn) => {
     btn.onclick = (e) => {

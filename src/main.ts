@@ -2493,6 +2493,7 @@ else {
           return { error: "Недопустимый источник" };
         }
         const allowDuringBusy = [
+          "defaultSteve",
           "removeQueueItem",
           "clearQueue",
           "retryQueue",

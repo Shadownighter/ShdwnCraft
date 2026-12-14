@@ -6,6 +6,7 @@ import {
   fetchSkinPng,
   skinCacheKey,
 } from "../src/skins";
+import { uvToSkinPixel } from "../src/ui/skin-uv";
 
 const TINY_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -104,4 +105,18 @@ test("fetchOfficialStevePng downloads valid PNG from Mojang CDN", async () => {
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("uvToSkinPixel maps UV coordinates into exact clamped 64x64 face bounds", () => {
+  // Лицо Стива: x=[8..15], y=[8..15] => u=[8/64..16/64], v=[48/64..56/64]
+  const uMin = 8 / 64;
+  const uMax = 16 / 64;
+  const vMin = 48 / 64;
+  const vMax = 56 / 64;
+  assert.deepEqual(uvToSkinPixel(uMin, vMax, uMin, uMax, vMin, vMax), { x: 8, y: 8 });
+  assert.deepEqual(uvToSkinPixel(uMax, vMin, uMin, uMax, vMin, vMax), { x: 15, y: 15 });
+  assert.deepEqual(uvToSkinPixel(12.4 / 64, 1 - 10.6 / 64, uMin, uMax, vMin, vMax), {
+    x: 12,
+    y: 10,
+  });
 });

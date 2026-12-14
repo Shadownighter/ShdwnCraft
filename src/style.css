@@ -1566,7 +1566,7 @@ small {
 /* Скины (3 колонки) */
 .skin-grid {
   display: grid;
-  grid-template-columns: 248px minmax(260px, 1fr) 290px;
+  grid-template-columns: 248px minmax(260px, 1fr) 312px;
   gap: 14px;
   align-items: start;
 }
@@ -1620,6 +1620,32 @@ small {
 
 #paint.show-grid {
   outline: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.model-box {
+  padding: 6px;
+  border-radius: 12px;
+  background: #0c0f18;
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  transition: border-color 0.16s, box-shadow 0.16s;
+}
+
+.model-box.is-paint {
+  border-color: color-mix(in srgb, var(--a) 55%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--a) 22%, transparent);
+}
+
+#model {
+  cursor: grab;
+  touch-action: none;
+  display: block;
+}
+
+.model-box.is-paint #model {
+  cursor: crosshair;
 }
 
 /* Аккаунты (2 колонки) */
