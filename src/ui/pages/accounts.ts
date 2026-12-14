@@ -54,13 +54,6 @@ export function renderAccounts(): string {
         ${Button({ cmd: "auth:Microsoft", label: "Войти через Microsoft" })}
         ${Button({ cmd: "auth:Ely.by", label: "Войти через Ely.by" })}
       </div>
-      <details>
-        <summary style="cursor:pointer;font-size:12.5px;color:var(--mut)">Настройки OAuth-подключений</summary>
-        <div class="stack" style="margin-top:10px;gap:8px">
-          <small>Ely.by уже подключён публичным клиентом ShdwnCraft. Для Microsoft требуется собственный Client ID в настройках.</small>
-          <div>${Button({ cmd: "providersDialog", label: "Изменить ID / ключи", ico: "SlidersHorizontal" })}</div>
-        </div>
-      </details>
     </div>
   `,
     "stagger-item",

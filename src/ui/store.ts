@@ -29,13 +29,22 @@ export type ModFileMeta = {
   compatible: boolean;
   reason: string;
   modName?: string;
+  modId?: string;
+  modVersion?: string;
+  duplicate?: boolean;
   detectedLoaders?: string[];
+  managed?: {
+    source: "mr" | "cf";
+    projectId: string;
+    currentVersion: string;
+  } | null;
 };
 
 export type WorldEntry = {
   name: string;
   sizeBytes: number;
   updatedAt: string;
+  iconUrl?: string;
 };
 
 export type ScreenshotEntry = {
@@ -45,6 +54,30 @@ export type ScreenshotEntry = {
   url: string;
   sizeBytes: number;
   mtime: string;
+};
+
+export type WardrobeEntry = {
+  id: string;
+  name: string;
+  file: string;
+  headFile?: string;
+  url: string;
+  headUrl?: string;
+  slim: boolean;
+  createdAt: string;
+  source?: string;
+};
+
+export type ExternalLauncherPack = {
+  id: string;
+  launcher: string;
+  name: string;
+  mc: string;
+  loader: string;
+  build: string;
+  sourceDir: string;
+  modCount: number;
+  hasSaves: boolean;
 };
 
 export type ConsoleEntry = {
@@ -74,6 +107,7 @@ export type AppState = Omit<State, "packs" | "users"> & {
   discordConfigured?: boolean;
   recentScreenshots?: ScreenshotEntry[];
   playing: boolean;
+  playingPackId?: string;
   updateState: {
     status: string;
     version?: string;
@@ -101,12 +135,22 @@ export const api = (window as any).shd;
 export const store = {
   state: null as unknown as AppState,
   page: "House" as RouteId,
+  packView: "grid" as "grid" | "detail",
+  packSearch: "",
   packTab: "mods" as "mods" | "resourcepacks" | "shaderpacks" | "worlds",
   items: [] as string[],
   worlds: [] as WorldEntry[],
   screenshots: [] as ScreenshotEntry[],
   screenshotFilter: "",
   lightboxIndex: -1,
+  wardrobe: [] as WardrobeEntry[],
+  skinViewMode: "3d" as "3d" | "2d" | "both",
+  skinHiddenParts: {
+    head: false,
+    body: false,
+    arms: false,
+    legs: false,
+  },
   fileQuery: "",
   modMeta: {} as Record<string, ModFileMeta>,
   customRamOpen: false,
@@ -137,6 +181,7 @@ export const store = {
     category: "",
     sort: "downloads",
     favoritesOnly: false,
+    compatibleOnly: true,
     page: 0,
   },
 };

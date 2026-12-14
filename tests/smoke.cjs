@@ -10,6 +10,18 @@ const TINY_PNG = Buffer.from(
   "base64",
 );
 
+async function saveShot(w, name) {
+  if (!process.env.SHD_SHOT_DIR) return;
+  fs.mkdirSync(process.env.SHD_SHOT_DIR, { recursive: true });
+  await w.evaluate(() => {
+    const c = document.querySelector("#content");
+    if (c) c.scrollTop = 0;
+    document.querySelector("#toasts")?.replaceChildren();
+  });
+  await w.waitForTimeout(380);
+  await w.screenshot({ path: path.join(process.env.SHD_SHOT_DIR, name) });
+}
+
 (async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "shd-test-"));
   let app;
@@ -25,6 +37,7 @@ const TINY_PNG = Buffer.from(
     });
     const w = await app.firstWindow({ timeout: 15000 });
     w.setDefaultTimeout(15000);
+    await w.setViewportSize({ width: 1280, height: 800 });
     let errors = [];
     w.on("pageerror", (e) => errors.push(e.message));
     const idle = () =>
@@ -37,22 +50,27 @@ const TINY_PNG = Buffer.from(
     const check = async (text) =>
       w.getByText(text, { exact: true }).first().waitFor();
 
-    // Стартовый экран: увеличенный Hero + Обзор лаунчера + frameless titlebar
+    // Стартовый экран: высокий Hero + 3-колоночный Обзор лаунчера + frameless titlebar
     await check("Твой мир — твои правила");
     await check("Обзор лаунчера");
     const heroBox = await w.locator(".home-hero").boundingBox();
-    assert(heroBox && Math.round(heroBox.height) >= 350, "Hero-баннер должен быть увеличен: " + heroBox?.height);
+    assert(
+      heroBox && Math.round(heroBox.height) >= 350,
+      "Hero-баннер должен быть увеличен: " + heroBox?.height,
+    );
     await w.locator('[data-win="minimize"]').waitFor();
     await w.locator('[data-win="close"]').waitFor();
+    await saveShot(w, "home_empty_1280x800.png");
 
     // Empty State в Моих сборках (3 стилизованные карточки)
     await click("nav:Boxes");
     await check("Создать с нуля");
     await check("Выбрать в каталоге");
-    await check("Импортировать архив");
+    await check("Импорт или перенос");
 
-    // Профили + отмена входа Ely.by + Account Switcher Popover в шапке
+    // Профили + отмена входа Ely.by + Account Switcher Popover в шапке + отсутствие OAuth-спойлера
     await click("nav:Users");
+    assert.equal(await w.locator('[data-cmd="providersDialog"]').count(), 0);
     await w.fill("#nickname", "Test_Profile");
     await click("offline");
     await check("Test_Profile");
@@ -77,20 +95,19 @@ const TINY_PNG = Buffer.from(
     await w.locator('dialog [data-cmd="cancelOp"]').click();
     await w.locator("dialog").waitFor({ state: "hidden" });
     await idle();
+    await saveShot(w, "accounts_1280x800.png");
 
-    // Настройки: подключения, мини-карточки тем, плотность, шрифт, RAM-пресеты, трей, Discord RPC, хранилище
+    // Настройки: новичковый язык, отсутствие Подключений API, режим памяти, GPU, темы
     await click("nav:Settings");
-    await click("providersDialog");
-    await w.locator("#SHD_CF_KEY").waitFor();
-    await w.locator("#SHD_DISCORD_ID").waitFor();
-    assert.equal(
-      await w.locator("#SHD_CF_KEY").getAttribute("type"),
-      "password",
-    );
-    await click("cancel");
+    assert.equal(await w.locator('[data-cmd="providersDialog"]').count(), 0);
+    await check("Подсветка под обложку");
+    await check("Свой цвет");
+    await check("Режим работы памяти");
+    await check("Использовать мощную видеокарту");
 
     await w.uncheck("#set-discordRpc");
     await idle();
+    await click("setMemoryMode:large");
     await click("setTheme:obsidian");
     await w.waitForFunction(
       () => document.documentElement.getAttribute("data-theme") === "obsidian",
@@ -109,37 +126,37 @@ const TINY_PNG = Buffer.from(
     await click("setLaunchAction:keep");
     await click("storageInfo");
     await w.getByText(/Игра:/).first().waitFor();
-    if (process.env.SHD_SHOT_DIR) {
-      fs.mkdirSync(process.env.SHD_SHOT_DIR, { recursive: true });
-      await w.evaluate(() => {
-        const c = document.querySelector("#content");
-        if (c) c.scrollTop = 0;
-        document.querySelector("#toasts")?.replaceChildren();
-      });
-      await w.waitForTimeout(450);
-      await w.screenshot({ path: path.join(process.env.SHD_SHOT_DIR, "settings_polished.png") });
-    }
+    await saveShot(w, "settings_1280x800.png");
     await w.uncheck("#set-motion");
     await w.waitForSelector("body.still");
     await w.check("#set-lowSpec");
     await w.waitForSelector("body.still.low-spec");
 
-    // Редактор скинов: слои, заливка, undo, redo, 3D-рисование, ракурсы
+    // Полноэкранный 3D-редактор скинов + скрытие частей тела + Гардероб
     await click("nav:Shirt");
+    await w.locator('[data-view-mode="3d"].is-active').waitFor();
+    await w.locator("#model-box.is-paint").waitFor();
+
+    // Переключение в Плоский вид, заливка, undo, redo
+    await w.locator('[data-view-mode="2d"]').click();
+    await w.locator(".skin-2d-pane").waitFor({ state: "visible" });
     await w.locator('[data-layer="overlay"]').click();
     await w.locator('[data-layer="base"]').click();
     await click("fill");
     await w.locator("#paint").click();
     await click("undo");
     await click("redo");
+
+    // Возврат в 3D-редактор, скрытие/показ головы и 3D-рисование
+    await w.locator('[data-view-mode="3d"]').click();
+    await w.locator('[data-body-part="head"]').click();
+    await w.locator('[data-body-part="head"]').click();
     await click("cam:front");
-    await w.locator('[data-3d-mode="paint"]').click();
-    await w.locator("#model-box.is-paint").waitFor();
     await click("brush");
     await w.locator('[data-cmd="swatch:#e05263"]').click();
     await w.evaluate(() => document.querySelector("#toasts")?.replaceChildren());
     const mBox = await w.locator("#model").boundingBox();
-    assert(mBox && mBox.width > 100 && mBox.height > 100);
+    assert(mBox && mBox.width > 150 && mBox.height > 150);
     await w.locator("#model").click({
       position: { x: Math.round(mBox.width * 0.5), y: Math.round(mBox.height * 0.48) },
     });
@@ -152,13 +169,17 @@ const TINY_PNG = Buffer.from(
       }
       return false;
     });
-    assert(has3dStroke, "Рисование по 3D-модели должно переносить цвет на развёртку");
-    if (process.env.SHD_SHOT_DIR) {
-      fs.mkdirSync(process.env.SHD_SHOT_DIR, { recursive: true });
-      await w.screenshot({ path: path.join(process.env.SHD_SHOT_DIR, "skin_3d_paint.png") });
-    }
-    await w.locator('[data-3d-mode="rotate"]').click();
-    await w.waitForFunction(() => !document.querySelector("#model-box")?.classList.contains("is-paint"));
+    assert(has3dStroke, "Рисование по 3D-модели должно переносить цвет на холст");
+
+    // Гардероб: сохранить текущий скин и надеть его
+    await click("saveToWardrobe");
+    await w.fill("#wardrobe-name", "Тестовый скин");
+    await click("confirmSaveWardrobe");
+    await check("Тестовый скин");
+    await saveShot(w, "skins_1280x800.png");
+    await w.locator(".wardrobe-item").first().hover();
+    await w.locator('.wardrobe-item [data-cmd^="wearWardrobe:"]').first().click();
+    await idle();
 
     // Каталог
     await click("nav:Compass");
@@ -185,9 +206,6 @@ const TINY_PNG = Buffer.from(
     await w.locator("#pack-icon-picker").waitFor();
     await w.locator('[data-cmd="pickModalIconPreset:emblem:sword"]').click();
     await w.locator('[data-cmd="pickModalLoader:fabric"]').click();
-    if (process.env.SHD_SHOT_DIR) {
-      await w.screenshot({ path: path.join(process.env.SHD_SHOT_DIR, "new_pack_modal.png") });
-    }
     await click("savePack");
     await w.locator("#choose").waitFor();
 
@@ -204,32 +222,59 @@ const TINY_PNG = Buffer.from(
     fs.writeFileSync(path.join(game, "mods", "example.jar"), "test");
     fs.writeFileSync(path.join(shotsDir, "2026-12-14_test.png"), TINY_PNG);
 
-    // Вкладка Скриншоты и полноэкранный лайтбокс
+    // Проверка модалки Импорта (2 вкладки: Из файла / Из другого лаунчера)
+    await click("openImport");
+    await check("Из другого лаунчера");
+    await click("importTab:launcher");
+    await w.getByText(/Prism Launcher/).first().waitFor();
+    await click("cancel");
+
+    // Двухуровневая Библиотека сборок: Уровень 1 (сетка) -> Уровень 2 (детали) -> Esc обратно -> снова детали
+    await click("nav:Boxes");
+    await w.locator(".packs-grid").waitFor();
+    await check("Мир №1");
+    await saveShot(w, "packs_grid_1280x800.png");
+
+    await w.locator(`[data-cmd="openPackDetail:${db.current}"]`).first().click();
+    await idle();
+    await w.locator("#choose").waitFor();
+    await w.locator('[data-cmd="backToPacksGrid"]').waitFor();
+    await w.keyboard.press("Escape");
+    await w.locator(".packs-grid").waitFor();
+    await w.locator(`[data-cmd="openPackDetail:${db.current}"]`).first().click();
+    await idle();
+    await w.locator("#choose").waitFor();
+
+    // Вкладка Скриншоты и полноэкранный лайтбокс (включая «Сделать обложкой»)
     await click("nav:Camera");
     await check("Мир №1");
     await click("openShot:0");
     await w.locator("#lightbox-layer").waitFor();
+    await check("Сделать обложкой");
     await w.keyboard.press("Escape");
     await w.locator("#lightbox-layer").waitFor({ state: "hidden" });
 
-    // Вкладка Миры и Моды (переключатель вкл/выкл)
+    // Вкладка Миры и Моды (переключатель вкл/выкл + кнопка FPS)
     await click("nav:Boxes");
+    await w.locator(`[data-cmd="openPackDetail:${db.current}"]`).first().click();
+    await idle();
     await click("dir:worlds");
     await check("Test");
+    // Проверка модалки Импорта
     await click("dir:mods");
-    await click("toggle:0");
+    await check("Ускорить игру (FPS)");
+    await w.locator('.item-row [data-cmd="toggle:0"]').click();
+    await idle();
     await w.locator('[data-cmd="toggle:0"][title="Включить"]').waitFor();
     assert(fs.existsSync(path.join(game, "mods", "example.jar.disabled")));
+    await saveShot(w, "packs_detail_1280x800.png");
 
     // Проверка восстановления мира и нового диалога выбора экспорта через меню ⋯
     fs.writeFileSync(path.join(world, "level.dat"), "current");
-    if (process.env.SHD_SHOT_DIR) {
-      await w.screenshot({ path: path.join(process.env.SHD_SHOT_DIR, "packs_polished.png") });
-    }
     await click("togglePackMenu");
     await w.locator('[data-cmd="exportModal"]').click();
-    await check("Лёгкий манифест (.shdwn)");
-    await check("Полный оффлайн-архив (.zip)");
+    await check("Лёгкий файл для друзей (~50 КБ — моды скачаются сами)");
+    await check("Полный архив со всеми модами (.zip)");
     await click("cancel");
 
     await click("togglePackMenu");
@@ -249,7 +294,7 @@ const TINY_PNG = Buffer.from(
       "snapshot 1",
     );
 
-    // Снапшот-сборка
+    // Снапшот-сборка + проверка выбора копирования управления
     await click("new");
     await w.fill("#name", "Второй мир");
     await click("pickModalChannel:snapshot");
@@ -261,7 +306,7 @@ const TINY_PNG = Buffer.from(
     assert.notEqual(second.current, db.current);
     assert.equal(second.packs[1].mc, "24w03a");
 
-    // Ручной файл и клонирование через меню ⋯
+    // Ручной файл и 3-режимное клонирование через меню ⋯
     await w.selectOption("#choose", db.current);
     await idle();
     await w.waitForSelector('[data-cmd="toggle:0"]');
@@ -283,7 +328,9 @@ const TINY_PNG = Buffer.from(
 
     fs.writeFileSync(path.join(game, "options.txt"), "fixture settings");
     await click("togglePackMenu");
-    await click("clone");
+    await click(`clonePackModal:${db.current}`);
+    await check("Без миров (рекомендуется)");
+    await click(`doClone:${db.current}:no-worlds`);
     await w.waitForFunction(
       () => document.querySelectorAll("#choose option").length === 3,
     );
@@ -341,33 +388,34 @@ const TINY_PNG = Buffer.from(
     await w.locator("#download-dock").waitFor();
     await w.locator('#download-dock .dl-dock-pct:has-text("48%")').waitFor();
     await w.locator('#download-dock [data-cmd="cancelOp"]').waitFor();
-    if (process.env.SHD_SHOT_DIR) {
-      fs.mkdirSync(process.env.SHD_SHOT_DIR, { recursive: true });
-      await w.screenshot({ path: path.join(process.env.SHD_SHOT_DIR, "download_dock.png") });
-    }
-
-    await w.locator('#download-dock [data-cmd="togglePopover"]').click();
-    await w.locator("#popover-layer").waitFor();
-    await check("Sodium 0.6");
-    await check("Отменить всё");
-    if (process.env.SHD_SHOT_DIR) {
-      await w.screenshot({ path: path.join(process.env.SHD_SHOT_DIR, "download_popover.png") });
-    }
 
     await w.locator('#download-dock [data-cmd="cancelOp"]').click();
     await w.locator("#download-dock").waitFor({ state: "hidden" });
-    await w.locator("#popover-layer").click().catch(() => {});
-    await click("togglePopover").catch(() => {});
-    if (!(await w.locator("#popover-layer").isHidden())) {
-      await w.locator('[data-cmd="togglePopover"]').first().click();
-    }
 
-    // Проверка избранного, сброса кнопки «Играть» при отмене и компактного окна (1366x768 @ 125% DPI ~ 1090x610)
-    await w.setViewportSize({ width: 1090, height: 610 });
-    const activePackId = await w.locator("#choose").inputValue();
-    await click("favPack:" + activePackId);
+    // Скриншоты Главной с активной сборкой в 1280x800 и 1920x1080 (при стандартной плотности)
+    await click("nav:Settings");
+    await click("setDensity:default");
+    await click("setFont:sans");
     await click("nav:House");
-    await check("Мир №1");
+    await saveShot(w, "home_pack_1280x800.png");
+
+    await w.setViewportSize({ width: 1920, height: 1080 });
+    await idle();
+    const hero1080 = await w.locator(".home-hero").boundingBox();
+    assert(
+      hero1080 && Math.round(hero1080.height) >= 410,
+      "В 1920x1080 Hero-баннер должен быть >= 410px: " + hero1080?.height,
+    );
+    await saveShot(w, "home_pack_1920x1080.png");
+
+    await click("nav:Settings");
+    await saveShot(w, "settings_1920x1080.png");
+    await click("nav:Shirt");
+    await saveShot(w, "skins_1920x1080.png");
+    await click("nav:House");
+
+    // Проверка компактного окна и сброса кнопки Играть при отмене
+    await w.setViewportSize({ width: 1090, height: 610 });
     await app.evaluate(({ BrowserWindow }) => {
       const mw = BrowserWindow.getAllWindows()[0];
       mw.webContents.send("progress", {

@@ -45,6 +45,7 @@ export function renderSettings(): string {
   const curTheme = st.theme || "night";
   const curDensity = st.density || "default";
   const curFont = st.fontStyle || "sans";
+  const curMemoryMode = st.memoryMode || "auto";
 
   const appearanceCard = Card(
     `
@@ -69,7 +70,7 @@ export function renderSettings(): string {
 
       <div class="setting-row">
         <div class="stack" style="gap:2px">
-          <strong style="font-size:13px">Акцентный цвет</strong>
+          <strong style="font-size:13px">Свой цвет</strong>
           <small>Основной цвет кнопок и подсветки</small>
         </div>
         <div class="row" style="gap:6px">
@@ -77,8 +78,8 @@ export function renderSettings(): string {
             (hex) =>
               `<button type="button" data-cmd="accent:${hex}" class="color-dot ${st.color.toLowerCase() === hex ? "is-active" : ""}" style="background:${hex}" title="${hex}"></button>`,
           ).join("")}
-          <input id="set-color-hex" class="ui-input hex-input" maxlength="7" value="${esc(st.color)}" aria-label="HEX цвет">
-          <input id="set-color" type="color" value="${esc(st.color)}" class="color-picker-btn auto-setting" title="Выбрать произвольный цвет">
+          <input id="set-color-hex" class="ui-input hex-input" maxlength="7" value="${esc(st.color)}" aria-label="Свой цвет">
+          <input id="set-color" type="color" value="${esc(st.color)}" class="color-picker-btn auto-setting" title="Выбрать свой цвет">
         </div>
       </div>
 
@@ -112,12 +113,12 @@ export function renderSettings(): string {
         )}
       </div>
 
-      ${Switch("set-adaptiveGlow", "Адаптивное свечение (Adaptive Glow)", st.adaptiveGlow !== false, "Подстраивает мягкий фон под обложку и иконку активной сборки", "auto-setting")}
-      ${Switch("set-motion", "Плавные анимации", st.motion, "Пружинные переходы, Sliding Pill и каскад карточек", "auto-setting")}
-      ${Switch("set-lowSpec", "Режим для слабых ПК", !!st.lowSpec, "Отключает blur, свечение и Cursor Spotlight", "auto-setting")}
+      ${Switch("set-adaptiveGlow", "Подсветка под обложку", st.adaptiveGlow !== false, "Мягко подстраивает цвета лаунчера под картинку выбранной сборки", "auto-setting")}
+      ${Switch("set-motion", "Плавные анимации", st.motion, "Плавные переходы между разделами и карточками", "auto-setting")}
+      ${Switch("set-lowSpec", "Режим для слабых ПК", !!st.lowSpec, "Отключает размытие и свечение для максимальной скорости", "auto-setting")}
 
       <div class="card-foot-bar">
-        <small>${st.background ? "Установлен собственный фон окна" : "Стандартный обсидиановый фон"}</small>
+        <small>${st.background ? "Установлен собственный фон окна" : "Стандартный тёмный фон"}</small>
         <div class="row" style="gap:6px">
           ${Button({ cmd: "pickBackground", label: st.background ? "Сменить фон" : "Выбрать фон", ico: "ImageIcon", variant: "ghost" })}
           ${st.background ? Button({ cmd: "clearBackground", label: "Убрать", ico: "X", variant: "ghost" }) : ""}
@@ -134,11 +135,11 @@ export function renderSettings(): string {
     <div class="stack">
       <div class="split">
         <h3>Производительность и Java</h3>
-        <span class="tag is-accent" id="ram-label">${curRam ? `${curRam} МБ` : "Авторекомендация"}</span>
+        <span class="tag is-accent" id="ram-label">${curRam ? `${curRam} МБ` : "Авто"}</span>
       </div>
 
       <div class="stack" style="gap:8px">
-        <small>Оперативная память (RAM) по умолчанию</small>
+        <small>Оперативная память для игры</small>
         ${Segmented(
           [
             { id: "0", label: "Авто" },
@@ -154,18 +155,48 @@ export function renderSettings(): string {
           <input id="set-ram" type="range" class="ram-range auto-setting" min="0" max="${maxRam}" step="512" value="${curRam}">
           <div class="split">
             <small>Минимум 1024 МБ</small>
-            <small>Доступно на ПК: ${st.mb} МБ</small>
+            <small>Всего на компьютере: ${st.mb} МБ</small>
           </div>
         </div>
       </div>
 
       <div class="stack" style="gap:6px">
+        <div class="stack" style="gap:2px">
+          <strong style="font-size:13px">Режим работы памяти</strong>
+          <small>${
+            curMemoryMode === "smooth"
+              ? "Плавная очистка памяти без резких фризов (рекомендуется от 16 ГБ ОЗУ)"
+              : curMemoryMode === "large"
+                ? "Настроен для тяжёлых сборок с сотнями модов"
+                : "Оптимальные настройки по умолчанию"
+          }</small>
+        </div>
+        ${Segmented(
+          [
+            { id: "auto", label: "Авто" },
+            { id: "large", label: "Для больших сборок" },
+            { id: "smooth", label: "Плавный без фризов" },
+          ],
+          curMemoryMode,
+          "setMemoryMode",
+        )}
+      </div>
+
+      <div class="setting-row">
+        <div class="stack" style="gap:2px;flex:1;min-width:180px">
+          <strong style="font-size:13px">Графика для игры</strong>
+          <small>Помогает на ноутбуках, если игра запускается на слабой встроенной графике</small>
+        </div>
+        ${Button({ cmd: "setHighPerfGpu", label: "Использовать мощную видеокарту", ico: "Zap" })}
+      </div>
+
+      <div class="stack" style="gap:6px">
         <div class="split">
-          <small>Среда Java по умолчанию</small>
-          <span class="tag ${st.defaultJava ? "is-ok" : ""}">${st.defaultJava ? "Указана вручную" : "Авто (Mojang)"}</span>
+          <small>Программа Java для запуска</small>
+          <span class="tag ${st.defaultJava ? "is-ok" : ""}">${st.defaultJava ? "Указана вручную" : "Авто"}</span>
         </div>
         <div class="row" style="gap:6px">
-          <input id="set-java" class="ui-input grow" readonly value="${esc(st.defaultJava || "")}" placeholder="Подбор совместимой Java под версию Minecraft">
+          <input id="set-java" class="ui-input grow" readonly value="${esc(st.defaultJava || "")}" placeholder="Автоматически подбирается под версию игры">
           ${Button({ cmd: "pickDefaultJava", label: "Выбрать", ico: "FolderOpen" })}
           ${st.defaultJava ? Button({ cmd: "clearDefaultJava", label: "Сброс", variant: "ghost" }) : ""}
         </div>
@@ -174,8 +205,8 @@ export function renderSettings(): string {
       <div class="card-foot-bar">
         <small class="grow">${
           store.storage
-            ? `Игра: ${fmtBytes(store.storage.gameBytes)} · Сборки: ${fmtBytes(store.storage.packs.reduce((a, b) => a + b.bytes, 0))} · Бэкапы: ${fmtBytes(store.storage.backupsBytes)}${store.storage.tempBytes ? ` · Кэш: ${fmtBytes(store.storage.tempBytes)}` : ""}`
-            : "Диск и временные файлы кэша"
+            ? `Игра: ${fmtBytes(store.storage.gameBytes)} · Сборки: ${fmtBytes(store.storage.packs.reduce((a, b) => a + b.bytes, 0))} · Копии миров: ${fmtBytes(store.storage.backupsBytes)}${store.storage.tempBytes ? ` · Кэш: ${fmtBytes(store.storage.tempBytes)}` : ""}`
+            : "Место на диске и временные файлы"
         }</small>
         <div class="row" style="gap:6px;flex-shrink:0">
           ${Button({ cmd: "storageInfo", label: "Проверить", ico: "HardDrive", variant: "ghost" })}
@@ -196,7 +227,7 @@ export function renderSettings(): string {
       <div class="setting-row">
         <div class="stack" style="gap:2px">
           <strong style="font-size:13px">При нажатии на ×</strong>
-          <small>Закрыть окно или скрыть в системный трей</small>
+          <small>Закрыть программу или свернуть к часам (в трей)</small>
         </div>
         ${Segmented(
           [
@@ -211,7 +242,7 @@ export function renderSettings(): string {
       <div class="setting-row">
         <div class="stack" style="gap:2px">
           <strong style="font-size:13px">При запуске игры</strong>
-          <small>Поведение окна лаунчера после старта Minecraft</small>
+          <small>Что делать с окном лаунчера после старта Minecraft</small>
         </div>
         ${Segmented(
           [
@@ -226,18 +257,16 @@ export function renderSettings(): string {
 
       ${Switch(
         "set-discordRpc",
-        "Discord Rich Presence",
+        "Статус в Discord",
         st.discordRpc !== false,
-        st.discordConfigured
-          ? "Показывать сборку, версию Minecraft и время в Discord"
-          : "Укажите Discord Application ID в подключениях API",
+        "Показывать друзьям в Discord, во что вы сейчас играете",
         "auto-setting",
       )}
 
       <div class="setting-row">
         <div class="stack" style="gap:2px">
-          <strong style="font-size:13px">Лимит бэкапов миров</strong>
-          <small>Хранить копий на сборку (0 = без ограничений)</small>
+          <strong style="font-size:13px">Хранить копий миров</strong>
+          <small>Сколько автокопий оставлять для одной сборки (0 = все)</small>
         </div>
         <input id="set-backupLimit" type="number" min="0" max="100" class="ui-input auto-setting" style="width:92px;text-align:center" value="${st.backupLimit ?? 10}">
       </div>
@@ -273,22 +302,15 @@ export function renderSettings(): string {
         <span class="tag ${uSt.status === "available" || uSt.status === "downloaded" ? "is-ok" : uSt.status === "error" || uSt.status === "offline" ? "is-warn" : ""}">${esc(uSt.message)}</span>
       </div>
 
-      <div class="overview-meta-row"><small>Modrinth / CurseForge</small><strong>Активен${st.cf ? " + CF ключ" : ""}</strong></div>
-      <div class="overview-meta-row"><small>Аккаунты OAuth</small><strong>Ely.by PKCE${st.ms ? " + Microsoft" : ""}</strong></div>
-      <div class="overview-meta-row"><small>GitHub Releases / Discord RPC</small><strong>${st.releases ? "Настроены" : "По умолчанию"}${st.discordConfigured ? " · RPC" : ""}</strong></div>
-
       <div class="card-foot-bar">
-        <small>Сервисные инструменты и API</small>
-        <div class="row" style="gap:6px">
-          ${Button({ cmd: "providersDialog", label: "Подключения API", ico: "SlidersHorizontal", variant: "ghost" })}
-          <div class="menu-anchor">
-            ${Button({ cmd: "toggleSettingsMenu", ico: "MoreHorizontal", variant: "icon", title: "Дополнительные инструменты" })}
-            <div id="settings-more-menu" class="menu-drop" hidden>
-              <button type="button" data-cmd="exportDiagnostics" class="ctx-item">${icon("FileText", 15)}<span>Отчёт диагностики</span></button>
-              ${st.lastCrash ? `<button type="button" data-cmd="showLastCrash" class="ctx-item">${icon("AlertTriangle", 15)}<span>Последний сбой</span></button>` : ""}
-              <div class="ctx-sep"></div>
-              <button type="button" data-cmd="reset" class="ctx-item">${icon("RotateCcw", 15)}<span>Сбросить тему</span></button>
-            </div>
+        <small>Проверка сбоев и сброс оформления</small>
+        <div class="menu-anchor">
+          ${Button({ cmd: "toggleSettingsMenu", ico: "MoreHorizontal", variant: "icon", title: "Дополнительные инструменты" })}
+          <div id="settings-more-menu" class="menu-drop" hidden>
+            <button type="button" data-cmd="exportDiagnostics" class="ctx-item">${icon("FileText", 15)}<span>Сохранить отчёт о проблеме</span></button>
+            ${st.lastCrash ? `<button type="button" data-cmd="showLastCrash" class="ctx-item">${icon("AlertTriangle", 15)}<span>Последний сбой игры</span></button>` : ""}
+            <div class="ctx-sep"></div>
+            <button type="button" data-cmd="reset" class="ctx-item">${icon("RotateCcw", 15)}<span>Сбросить тему</span></button>
           </div>
         </div>
       </div>

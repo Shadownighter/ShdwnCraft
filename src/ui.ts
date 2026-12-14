@@ -11,6 +11,7 @@ import {
   PACK_EMBLEMS,
   PackIcon,
   Segmented,
+  Tabs,
   Toast,
   esc,
   fmtBytes,
@@ -45,36 +46,24 @@ import { renderPacks } from "./ui/pages/packs";
 import { renderCatalog } from "./ui/pages/catalog";
 import {
   disposeSkinViewer,
+  loadSkinUrlInStudio,
   mountSkinStudio,
   renderSkins,
 } from "./ui/pages/skins";
 import { renderScreenshots } from "./ui/pages/screenshots";
 import { renderAccounts } from "./ui/pages/accounts";
 import { renderSettings } from "./ui/pages/settings";
+import type { TraySyncPayload } from "./preload";
 
 // Отдельный сверхлёгкий режим для кастомного тёмного меню системного трея
 if (location.hash === "#tray") {
-  type TrayPack = {
-    id: string;
-    name: string;
-    mc: string;
-    loader: string;
-    icon: string;
-    current: boolean;
-  };
-  type TrayPayload = {
-    status: "ready" | "playing" | "busy";
-    canPlay: boolean;
-    packs: TrayPack[];
-  };
+  const renderTrayMenu = (info: TraySyncPayload) => {
+    document.documentElement.dataset.theme = info.theme || "night";
+    if (info.color) document.documentElement.style.setProperty("--a", info.color);
+    if (info.glowColor) {
+      document.documentElement.style.setProperty("--glow-a", info.glowColor);
+    }
 
-  const renderTrayMenu = (info: TrayPayload) => {
-    const statusLabel =
-      info.status === "playing"
-        ? "Играет"
-        : info.status === "busy"
-          ? "Занято"
-          : "Готов";
     const statusClass = info.status === "ready" ? "is-ready" : "is-busy";
     const packsHtml = info.packs.length
       ? `<div class="tray-label">Быстрый запуск</div>
@@ -89,19 +78,37 @@ if (location.hash === "#tray") {
            .join("")}`
       : "";
 
+    const updateBanner = info.updateVersion
+      ? `<button type="button" class="tray-update-banner" data-tray="nav:Settings">
+           ${icon("Sparkles", 14)}
+           <span>Доступно обновление v${esc(info.updateVersion)}</span>
+         </button>`
+      : "";
+
+    const userPill = info.user
+      ? `<span class="tray-user-pill" title="${esc(info.user.name)} (${esc(info.user.kind)})">
+           ${info.user.headUrl ? `<img src="${esc(info.user.headUrl)}" alt="">` : ""}
+         </span>`
+      : "";
+
     document.body.innerHTML = `<div class="tray-popup">
       <div class="tray-head">
         <img src="./mark.png" alt="">
-        <span class="tray-title">ShdwnCraft</span>
-        <span class="tray-badge ${statusClass}">${statusLabel}</span>
+        <div class="tray-head-info">
+          <span class="tray-title">ShdwnCraft</span>
+          <small class="tray-ver">v${esc(info.version || "1.0")}</small>
+        </div>
+        ${userPill}
+        <span class="tray-badge ${statusClass}" title="${esc(info.statusText)}">${esc(info.statusText)}</span>
       </div>
+      ${updateBanner}
       <div class="tray-scroll" id="tray-scroll">
         <button type="button" class="tray-item" data-tray="open">${icon("House", 15)}<span class="tray-item-name">Открыть ShdwnCraft</span></button>
         ${info.status === "busy" ? `<button type="button" class="tray-item is-warn" data-tray="cancel">${icon("X", 15)}<span class="tray-item-name">Отменить операцию</span></button>` : ""}
         ${packsHtml}
         <div class="tray-sep"></div>
+        <button type="button" class="tray-item" data-tray="nav:Camera">${icon("Camera", 15)}<span class="tray-item-name">Скриншоты</span></button>
         <button type="button" class="tray-item" data-tray="nav:Boxes">${icon("Boxes", 15)}<span class="tray-item-name">Мои сборки</span></button>
-        <button type="button" class="tray-item" data-tray="nav:Compass">${icon("Compass", 15)}<span class="tray-item-name">Каталог</span></button>
         <button type="button" class="tray-item" data-tray="nav:Settings">${icon("Settings", 15)}<span class="tray-item-name">Настройки</span></button>
       </div>
       <div class="tray-foot">
@@ -113,8 +120,17 @@ if (location.hash === "#tray") {
   };
 
   document.body.className = "tray-mode";
-  renderTrayMenu({ status: "ready", canPlay: false, packs: [] });
-  api.onTraySync?.((info: TrayPayload) => renderTrayMenu(info));
+  renderTrayMenu({
+    theme: "night",
+    color: "#9d7bff",
+    glowColor: "#9d7bff",
+    version: "1.0.0-rc.1",
+    status: "ready",
+    statusText: "Готов",
+    canPlay: false,
+    packs: [],
+  });
+  api.onTraySync?.((info: TraySyncPayload) => renderTrayMenu(info));
   document.addEventListener("click", (e) => {
     const act = (e.target as HTMLElement).closest<HTMLElement>("[data-tray]")
       ?.dataset.tray;
@@ -142,6 +158,7 @@ const titlebar = $("#titlebar"),
   lightboxLayer = $("#lightbox-layer"),
   ctxMenu = $("#ctx-menu"),
   cmdPalette = $("#cmd-palette"),
+  dropOverlay = $("#drop-overlay"),
   toasts = $("#toasts"),
   splash = $("#splash"),
   bgLayer = $("#bg-layer");
@@ -478,6 +495,7 @@ function renderLightbox() {
         <small>${esc(fmtDate(item.mtime))} · ${fmtBytes(item.sizeBytes)}</small>
       </div>
       <div class="row" style="gap:8px">
+        ${Button({ cmd: `setShotCover:${idx}`, label: "Сделать обложкой", ico: "ImageIcon" })}
         ${Button({ cmd: `copyShot:${idx}`, label: "Копировать в буфер", ico: "Copy" })}
         ${Button({ cmd: `revealShot:${idx}`, label: "Открыть в проводнике", ico: "FolderOpen" })}
         ${Button({ cmd: `deleteShot:${idx}`, label: "Удалить", ico: "Trash2", variant: "danger" })}
@@ -512,7 +530,7 @@ function renderCommandPalette(query = "") {
       cmd: `choose:${p.id}`,
     })),
     { label: "Создать новую сборку", hint: "Действие", cmd: "new" },
-    { label: "Импортировать сборку (.mrpack / .zip / .shdwn)", hint: "Действие", cmd: "inspectImport" },
+    { label: "Импортировать или перенести сборку", hint: "Действие", cmd: "openImport" },
     { label: "Открыть живую консоль (>_)", hint: "Отладка", cmd: "toggleConsole" },
     { label: "Проверить обновления ShdwnCraft", hint: "Настройки", cmd: "updateCheck" },
   ].filter(
@@ -607,7 +625,7 @@ async function render() {
     bgLayer.classList.remove("visible");
   }
 
-  if (store.page === "Boxes" && p) {
+  if (store.page === "Boxes" && p && store.packView === "detail") {
     if (store.packTab === "worlds") {
       store.worlds = await call("worlds");
     } else {
@@ -618,6 +636,14 @@ async function render() {
       } else {
         store.hasRollback = false;
       }
+    }
+  }
+
+  if (store.page === "Shirt") {
+    try {
+      store.wardrobe = (await call("wardrobeList")) || [];
+    } catch {
+      store.wardrobe = [];
     }
   }
 
@@ -789,14 +815,22 @@ async function editPackModal(p?: Pack & { recommended?: number; autoIconUrl?: st
     </div>
 
     <div class="stack" style="gap:6px">
-      <small>Загрузчик модов</small>
+      <small>Тип модов (загрузчик)</small>
       <div class="loader-pills">
         ${loaders
           .map((l) => {
             const meta = LOADER_ICONS[l] || LOADER_ICONS.vanilla;
+            const hintMap: Record<string, string> = {
+              vanilla: "Обычная игра",
+              fabric: "Лёгкий для модов",
+              forge: "Классика для модов",
+              neoforge: "Для новых модов",
+              quilt: "Совместимый",
+            };
             return `<button type="button" data-cmd="pickModalLoader:${l}" class="loader-pill ${curLoader === l ? "is-active" : ""}" style="--lc:${meta.color}">
               ${icon(meta.ico, 16)}
               <span>${esc(meta.label)}</span>
+              <small class="loader-pill-hint">${esc(hintMap[l] || "")}</small>
             </button>`;
           })
           .join("")}
@@ -814,7 +848,7 @@ async function editPackModal(p?: Pack & { recommended?: number; autoIconUrl?: st
     </div>
 
     <details>
-      <summary style="cursor:pointer;font-size:12.5px;color:var(--mut)">Дополнительно: аккаунт, обложка, RAM, Java и параметры окна</summary>
+      <summary style="cursor:pointer;font-size:12.5px;color:var(--mut)">Дополнительно: аккаунт, управление и серверы, память, Java и окно</summary>
       <div class="stack" style="margin-top:12px">
         ${Field(
           "Аккаунт для запуска",
@@ -830,20 +864,42 @@ async function editPackModal(p?: Pack & { recommended?: number; autoIconUrl?: st
           ),
         )}
         ${
+          store.state.packs.filter((x) => x.id !== p?.id).length > 0
+            ? `<div class="stack" style="gap:6px">
+                <small>Перенос управления и списка серверов (options.txt + servers.dat)</small>
+                <div class="row" style="gap:6px">
+                  <div class="grow">${Dropdown(
+                    "copyPrefsFrom",
+                    {
+                      "": p ? "Выберите сборку-источник…" : "Не копировать",
+                      ...Object.fromEntries(
+                        store.state.packs
+                          .filter((x) => x.id !== p?.id)
+                          .map((x) => [x.id, `${x.name} · ${x.mc}`]),
+                      ),
+                    },
+                    "",
+                  )}</div>
+                  ${p ? Button({ cmd: `copyPrefsNow:${p.id}`, label: "Скопировать сейчас", ico: "Copy" }) : ""}
+                </div>
+              </div>`
+            : ""
+        }
+        ${
           p
             ? `<div class="row" style="gap:8px">
-                ${Button({ cmd: "pickPackCover", label: p.cover ? "Сменить обложку Hero" : "Выбрать обложку Hero", ico: "Camera" })}
+                ${Button({ cmd: "pickPackCover", label: p.cover ? "Сменить обложку" : "Выбрать обложку", ico: "Camera" })}
                 ${p.cover ? Button({ cmd: "clearPackCover", label: "Сбросить обложку", ico: "ImageOff", variant: "ghost" }) : ""}
               </div>`
             : ""
         }
-        ${Field(`RAM, МБ (0 = авто ${p ? "· реком. " + p.recommended + " МБ" : ""})`, `<input type="number" class="ui-input" min="0" max="${store.state.mb}" id="ram" value="${p?.ram || 0}">`)}
+        ${Field(`Память ОЗУ, МБ (0 = авто ${p ? "· реком. " + p.recommended + " МБ" : ""})`, `<input type="number" class="ui-input" min="0" max="${store.state.mb}" id="ram" value="${p?.ram || 0}">`)}
         <div class="row" style="gap:6px">
-          <input id="java" class="ui-input grow" readonly value="${esc(p?.java)}" placeholder="Java автоматически (подбор Mojang)">
+          <input id="java" class="ui-input grow" readonly value="${esc(p?.java)}" placeholder="Java подбирается автоматически">
           ${Button({ cmd: "pickJava", label: "Указать" })}
           ${Button({ cmd: "auto", label: "Авто", variant: "ghost" })}
         </div>
-        ${Field("Аргументы JVM", `<input id="jvmArgs" class="ui-input" maxlength="500" placeholder="-XX:+UseG1GC" value="${esc(p?.jvmArgs)}">`)}
+        ${Field("Дополнительные параметры запуска", `<input id="jvmArgs" class="ui-input" maxlength="500" placeholder="Обычно не требуется" value="${esc(p?.jvmArgs)}">`)}
         <div class="row">
           ${Field("Ширина окна (0 = авто)", `<input type="number" class="ui-input" min="0" max="7680" id="winW" value="${p?.windowWidth || 0}">`)}
           ${Field("Высота окна (0 = авто)", `<input type="number" class="ui-input" min="0" max="4320" id="winH" value="${p?.windowHeight || 0}">`)}
@@ -877,33 +933,138 @@ function openExportModal() {
   if (!p) return;
   modal.innerHTML = `<div class="stack">
     <h2>Экспорт «${esc(p.name)}»</h2>
-    <p>Выберите удобный формат: лёгкий манифест для друзей или автономный архив со всеми модами.</p>
+    <p>Выберите удобный способ поделиться сборкой:</p>
     <div class="export-choices">
       <button type="button" data-cmd="exportMode:light" class="ui-card spotlight export-choice">
         <div class="row" style="gap:10px">
           <span class="pack-badge" style="width:42px;height:42px;color:var(--a);background:var(--tint)">${icon("Sparkles", 18)}</span>
           <div class="grow" style="text-align:left">
-            <strong>Лёгкий манифест (.shdwn)</strong>
-            <div class="tag is-ok" style="margin-top:4px">Рекомендуется · ~50 КБ</div>
+            <strong>Лёгкий файл для друзей (~50 КБ — моды скачаются сами)</strong>
+            <div class="tag is-ok" style="margin-top:4px">Рекомендуется · .shdwn</div>
           </div>
         </div>
-        <small>Сохраняет настройки сборки, папку config/ и список модов (Modrinth/CurseForge). При импорте у друга моды скачаются автоматически.</small>
+        <small>Сохраняет настройки сборки, папку config/ и ссылки на моды. При импорте у друга моды скачаются автоматически.</small>
       </button>
       <button type="button" data-cmd="exportMode:full" class="ui-card spotlight export-choice">
         <div class="row" style="gap:10px">
           <span class="pack-badge" style="width:42px;height:42px;color:var(--b);background:var(--tint-b)">${icon("Archive", 18)}</span>
           <div class="grow" style="text-align:left">
-            <strong>Полный оффлайн-архив (.zip)</strong>
-            <div class="tag" style="margin-top:4px">Автономный</div>
+            <strong>Полный архив со всеми модами (.zip)</strong>
+            <div class="tag" style="margin-top:4px">Для игры без интернета</div>
           </div>
         </div>
-        <small>Включает все .jar-файлы модов, ресурспаки, шейдеры и конфиги. Подходит для запуска и передачи без интернета.</small>
+        <small>Включает все моды, ресурспаки, шейдеры и настройки. Работает даже без подключения к сети.</small>
       </button>
     </div>
     <div class="split">
       <span></span>
       ${Button({ cmd: "cancel", label: "Отмена" })}
     </div>
+  </div>`;
+  modal.showModal();
+}
+
+function openArchivePreviewModal(info: any) {
+  modal.innerHTML = `<div class="stack">
+    <h2>Предпросмотр импорта</h2>
+    <div class="ui-card stack" style="padding:14px">
+      <strong>${esc(info.name)}</strong>
+      <div class="row">
+        <span class="tag">${esc(info.format)}</span>
+        <span class="tag">${esc(info.mc)}</span>
+        <span class="tag is-accent">${esc(info.loader)}${info.build ? " " + esc(info.build) : ""}</span>
+      </div>
+      <small>Файлов: ${info.fileCount} · Настроек: ${info.overrideCount}${info.skippedCount ? ` · Пропущено неподдерживаемых: ${info.skippedCount}` : ""}</small>
+      ${info.needsCfKey ? '<small class="danger">Для этого архива нужен ключ API CurseForge.</small>' : ""}
+    </div>
+    <input type="hidden" id="import-path" value="${esc(info.path)}">
+    <div class="split">
+      ${Button({ cmd: "cancel", label: "Отмена" })}
+      ${Button({ cmd: "confirmImport", label: "Импортировать", ico: "Download", variant: "primary" })}
+    </div>
+  </div>`;
+  modal.showModal();
+}
+
+function openCloneModal(packId?: string) {
+  const target = (packId && store.state.packs.find((x) => x.id === packId)) || currentPack();
+  if (!target) return;
+  modal.innerHTML = `<div class="stack">
+    <h2>Создать копию «${esc(target.name)}»</h2>
+    <p>Выберите, что включить в новую копию сборки:</p>
+    <div class="stack" style="gap:8px">
+      <button type="button" data-cmd="doClone:${esc(target.id)}:no-worlds" class="ui-card spotlight export-choice">
+        <strong>Без миров (рекомендуется)</strong>
+        <small>Копирует все моды, ресурспаки, шейдеры, управление и настройки серверов.</small>
+      </button>
+      <button type="button" data-cmd="doClone:${esc(target.id)}:mods-only" class="ui-card spotlight export-choice">
+        <strong>Только моды и настройки</strong>
+        <small>Чистая копия модов и конфигов без миров, ресурспаков и шейдеров.</small>
+      </button>
+      <button type="button" data-cmd="doClone:${esc(target.id)}:full" class="ui-card spotlight export-choice">
+        <strong>Скопировать всё (включая миры)</strong>
+        <small>Полный дубликат всей сборки вместе с сохранениями миров.</small>
+      </button>
+    </div>
+    <div class="split"><span></span>${Button({ cmd: "cancel", label: "Отмена" })}</div>
+  </div>`;
+  modal.showModal();
+}
+
+let cachedExternalPacks: any[] = [];
+
+async function openImportModal(tab: "file" | "launcher" = "file") {
+  if (tab === "launcher") {
+    cachedExternalPacks = (await call("detectExternalLaunchers")) || [];
+  }
+  modal.innerHTML = `<div class="stack">
+    <h2>Импорт и перенос сборок</h2>
+    ${Tabs(
+      [
+        { id: "file", label: "Из файла (.mrpack / .zip / .shdwn)", ico: "FolderOpen" },
+        { id: "launcher", label: "Из другого лаунчера", ico: "Boxes" },
+      ],
+      tab,
+      "importTab",
+    )}
+    ${
+      tab === "file"
+        ? `<div class="stack" style="gap:10px;padding-top:4px">
+            <p>Выберите файл сборки на компьютере или просто перетащите <code>.mrpack</code> / <code>.shdwn</code> / <code>.zip</code> в окно лаунчера.</p>
+            <div class="row">
+              ${Button({ cmd: "inspectImport", label: "Выбрать файл сборки…", ico: "FolderOpen", variant: "primary" })}
+            </div>
+          </div>`
+        : `<div class="stack" style="gap:10px;padding-top:4px">
+            <div class="split">
+              <small>Поиск в Prism Launcher, MultiMC, CurseForge App и .minecraft</small>
+              ${Button({ cmd: "importTab:launcher", label: "Обновить", ico: "RefreshCw", variant: "ghost" })}
+            </div>
+            <label class="row" style="gap:8px;cursor:pointer">
+              <input id="import-ext-saves" type="checkbox" class="ui-switch" checked>
+              <small>Перенести также миры (saves)</small>
+            </label>
+            ${
+              cachedExternalPacks.length
+                ? `<div class="item-list" style="max-height:280px;overflow:auto">
+                    ${cachedExternalPacks
+                      .map(
+                        (x, i) => `<div class="item-row">
+                          <div class="grow" style="min-width:0">
+                            <strong style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.name)}</strong>
+                            <small>${esc(x.launcher)} · ${esc(x.mc)} · ${esc(x.loader)} · Модов: ${x.modCount}${x.hasSaves ? " · Есть миры" : ""}</small>
+                          </div>
+                          ${Button({ cmd: `importExt:${i}`, label: "Перенести", ico: "Download", variant: "primary" })}
+                        </div>`,
+                      )
+                      .join("")}
+                  </div>`
+                : `<div class="empty">Готовые сборки других лаунчеров на этом компьютере не найдены.</div>`
+            }
+          </div>`
+    }
+    <small id="error" class="danger"></small>
+    <div class="split"><span></span>${Button({ cmd: "cancel", label: "Закрыть" })}</div>
   </div>`;
   modal.showModal();
 }
@@ -997,6 +1158,20 @@ async function act(code: string) {
       if (menu) menu.hidden = !menu.hidden;
       return;
     }
+    case "toggleHeroMenu": {
+      const menu = document.querySelector<HTMLElement>("#hero-more-menu");
+      if (menu) menu.hidden = !menu.hidden;
+      return;
+    }
+    case "toggleGridCardMenu": {
+      const targetId = `pack-card-menu-${arg}`;
+      document.querySelectorAll<HTMLElement>("[id^='pack-card-menu-']").forEach((m) => {
+        if (m.id !== targetId) m.hidden = true;
+      });
+      const menu = document.getElementById(targetId);
+      if (menu) menu.hidden = !menu.hidden;
+      return;
+    }
     case "toggleSettingsMenu": {
       const menu = document.querySelector<HTMLElement>("#settings-more-menu");
       if (menu) menu.hidden = !menu.hidden;
@@ -1067,8 +1242,21 @@ async function act(code: string) {
     }
     case "nav":
       store.accountPopoverOpen = false;
+      if (arg === "Boxes") {
+        store.packView = "grid";
+      }
       store.page = arg as RouteId;
       content.scrollTop = 0;
+      break;
+    case "backToPacksGrid":
+      store.packView = "grid";
+      store.fileQuery = "";
+      break;
+    case "openPackDetail":
+      await call("select", arg);
+      store.fileQuery = "";
+      store.packView = "detail";
+      store.page = "Boxes";
       break;
     case "switchAccount":
       store.accountPopoverOpen = false;
@@ -1117,11 +1305,24 @@ async function act(code: string) {
       }
       break;
     }
+    case "setShotCover": {
+      const s = getLightboxList()[Number(arg)];
+      if (s) {
+        message = await call("setScreenshotAsCover", {
+          packId: s.packId,
+          file: s.file,
+          targetPackId: currentPack()?.id || s.packId,
+        });
+      }
+      break;
+    }
     case "choose":
       await call("select", arg);
       store.fileQuery = "";
-      if (store.page !== "Compass" && store.page !== "House")
+      if (store.page !== "Compass" && store.page !== "House") {
         store.page = "Boxes";
+        store.packView = "detail";
+      }
       break;
     case "quickPlay": {
       await call("select", arg);
@@ -1187,10 +1388,33 @@ async function act(code: string) {
       const p = store.state.packs.find((x) => x.id === arg);
       return editPackModal(p);
     }
+    case "clonePackModal":
+      openCloneModal(arg);
+      return;
     case "clonePack":
-      await call("select", arg);
-      message = await call("clone");
+      openCloneModal(arg);
+      return;
+    case "doClone": {
+      const [cloneId, cloneMode] = arg.split(":");
+      modal.close();
+      message = await call("clone", { packId: cloneId, mode: cloneMode || "no-worlds" });
+      store.packView = "detail";
+      store.page = "Boxes";
       break;
+    }
+    case "createShortcut":
+      message = await call("createShortcut", arg || undefined);
+      break;
+    case "copyPrefsNow": {
+      const fromId = val("copyPrefsFrom");
+      if (!fromId) {
+        notify("Выберите сборку, из которой нужно скопировать управление", "info");
+        return;
+      }
+      message = await call("copyPackPrefs", { fromPackId: fromId, toPackId: arg });
+      notify(message, "success");
+      return;
+    }
     case "openPackDir":
       await call("select", arg);
       await call("open", "");
@@ -1235,7 +1459,9 @@ async function act(code: string) {
             .slice(0, 10)
             .map((v) => Button({ cmd: "pickBuild:" + v, label: v }))
             .join("")
-        : "<small>Нет данных о версиях загрузчика.</small>";
+        : loaderVal === "neoforge"
+          ? `<small>Для Minecraft ${esc(val("mc"))} ещё нет версий NeoForge. Выберите другую версию игры или Fabric.</small>`
+          : "<small>Нет данных о версиях загрузчика.</small>";
       return;
     }
     case "pickBuild":
@@ -1261,9 +1487,11 @@ async function act(code: string) {
         windowWidth: val("winW"),
         windowHeight: val("winH"),
         accountId: val("packAccount"),
+        copyFromPackId: val("copyPrefsFrom"),
       });
       modal.close();
       store.page = "Boxes";
+      store.packView = "detail";
       break;
     case "deletePack":
       message = await call("deletePack");
@@ -1350,35 +1578,108 @@ async function act(code: string) {
       await call("clearQueue");
       renderPopover();
       return;
+    case "openImport":
+      await openImportModal("file");
+      return;
+    case "importTab":
+      await openImportModal(arg === "launcher" ? "launcher" : "file");
+      return;
+    case "importExt": {
+      const item = cachedExternalPacks[Number(arg)];
+      if (!item) return;
+      const includeSaves = $<HTMLInputElement>("#import-ext-saves")?.checked !== false;
+      message = await call("importExternalLauncher", { ...item, includeSaves });
+      modal.close();
+      store.page = "Boxes";
+      store.packView = "detail";
+      break;
+    }
     case "inspectImport": {
       const info = await call("inspectImport");
       if (!info) return;
-      modal.innerHTML = `<div class="stack">
-        <h2>Предпросмотр импорта</h2>
-        <div class="ui-card stack" style="padding:14px">
-          <strong>${esc(info.name)}</strong>
-          <div class="row">
-            <span class="tag">${esc(info.format)}</span>
-            <span class="tag">${esc(info.mc)}</span>
-            <span class="tag is-accent">${esc(info.loader)}${info.build ? " " + esc(info.build) : ""}</span>
-          </div>
-          <small>Файлов: ${info.fileCount} · Конфигов: ${info.overrideCount}${info.skippedCount ? ` · Пропущено неподдерживаемых: ${info.skippedCount}` : ""}</small>
-          ${info.needsCfKey ? '<small class="danger">Для этого архива нужен ключ API CurseForge.</small>' : ""}
-        </div>
-        <input type="hidden" id="import-path" value="${esc(info.path)}">
-        <div class="split">
-          ${Button({ cmd: "cancel", label: "Отмена" })}
-          ${Button({ cmd: "confirmImport", label: "Импортировать", ico: "Download", variant: "primary" })}
-        </div>
-      </div>`;
-      modal.showModal();
+      openArchivePreviewModal(info);
       return;
     }
     case "confirmImport":
       message = await call("confirmImport", { path: val("import-path") });
       modal.close();
       store.page = "Boxes";
+      store.packView = "detail";
       break;
+    case "quickOptFps": {
+      const pk = currentPack();
+      if (!pk || pk.loader === "vanilla") return;
+      const list: any[] = await call("optimizationPreset");
+      const preferred =
+        pk.loader === "forge"
+          ? ["sk9rgfiA", "uXXizFIs", "nmDcB62a"]
+          : ["AANobbMI", "gvQqBUqZ", "uXXizFIs", "5ZwdcRci"];
+      const keys = list
+        .filter((m) => !m.installed && preferred.includes(m.key))
+        .map((m) => m.key);
+      const finalKeys = keys.length
+        ? keys
+        : list.filter((m) => !m.installed).slice(0, 3).map((m) => m.key);
+      if (!finalKeys.length) {
+        notify("Все подходящие моды оптимизации уже установлены", "info");
+        return;
+      }
+      message = await call("installOptimization", finalKeys);
+      break;
+    }
+    case "pickModVersion": {
+      const itemName = store.items[Number(arg)];
+      const meta = store.modMeta[itemName];
+      if (!meta?.managed) return;
+      const versions: any[] = await call("modVersions", {
+        source: meta.managed.source,
+        projectId: meta.managed.projectId,
+      });
+      modal.innerHTML = `<div class="stack">
+        <h2>Версии «${esc(meta.modName || itemName)}»</h2>
+        <p>Выберите версию мода для установки или отката:</p>
+        ${
+          versions.length
+            ? `<div class="item-list" style="max-height:300px;overflow:auto">
+                ${versions
+                  .map((v) => {
+                    const isCur = String(v.id) === String(meta.managed?.currentVersion);
+                    return `<div class="item-row">
+                      <div class="grow" style="min-width:0">
+                        <strong>${esc(v.versionNumber)}</strong>
+                        <span class="tag ${v.releaseType === "release" ? "is-ok" : ""}" style="margin-left:6px">${esc(v.releaseType)}</span><br>
+                        <small style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(v.fileName)}</small>
+                      </div>
+                      ${
+                        isCur
+                          ? `<span class="tag is-accent">Установлена</span>`
+                          : Button({
+                              cmd: `switchModVer:${meta.managed?.source}:${meta.managed?.projectId}:${v.id}`,
+                              label: "Выбрать",
+                              variant: "primary",
+                            })
+                      }
+                    </div>`;
+                  })
+                  .join("")}
+              </div>`
+            : `<div class="empty">Совместимые версии для этой сборки не найдены.</div>`
+        }
+        <div class="split"><span></span>${Button({ cmd: "cancel", label: "Закрыть" })}</div>
+      </div>`;
+      modal.showModal();
+      return;
+    }
+    case "switchModVer": {
+      const [src, projId, verId] = arg.split(":");
+      modal.close();
+      message = await call("switchModVersion", {
+        source: src,
+        projectId: projId,
+        versionId: verId,
+      });
+      break;
+    }
     case "optPreset": {
       const list: any[] = await call("optimizationPreset");
       modal.innerHTML = `<div class="stack">
@@ -1460,6 +1761,27 @@ async function act(code: string) {
     case "openWorld":
       await call("openWorld", arg);
       return;
+    case "playWorld": {
+      const pk = currentPack();
+      const hasUser = !!(
+        (pk?.accountId && store.state.users.some((u) => u.id === pk.accountId)) ||
+        store.state.active
+      );
+      if (!hasUser) {
+        store.page = "Users";
+        break;
+      }
+      message = await call("play", { world: arg });
+      break;
+    }
+    case "copyWorldSeed": {
+      const seed = await call("worldSeed", arg);
+      if (seed) {
+        await navigator.clipboard?.writeText(String(seed));
+        notify(`Ключ мира скопирован: ${seed}`, "success");
+      }
+      return;
+    }
     case "deleteWorld":
       message = await call("deleteWorld", arg);
       break;
@@ -1519,6 +1841,13 @@ async function act(code: string) {
     case "setFont":
       await call("saveSettings", { fontStyle: arg });
       message = "Сохранено";
+      break;
+    case "setMemoryMode":
+      await call("saveSettings", { memoryMode: arg });
+      message = "Сохранено";
+      break;
+    case "setHighPerfGpu":
+      message = await call("setHighPerfGpu");
       break;
     case "setCloseAction":
       await call("saveSettings", { closeAction: arg });
@@ -1583,36 +1912,79 @@ async function act(code: string) {
       if (modal.open) modal.close();
       break;
     }
-    case "providersDialog": {
-      const blank = (name: string, secret = false) =>
-        `<input class="ui-input" type="${secret ? "password" : "text"}" id="${name}" placeholder="Не менять" autocomplete="off" spellcheck="false" maxlength="2048">`;
-      modal.innerHTML = `<div class="stack"><h2>Подключения API</h2><small>Пустое поле оставляет текущее значение. Redirect OAuth: http://localhost:38643/</small>
-      ${Field("Microsoft · Client ID", blank("SHD_MSA_ID"))}
-      <div class="row">${Field("Ely.by · Client ID", blank("SHD_ELY_ID"))}${Field("Ely.by · секрет (только для веб-клиента)", blank("SHD_ELY_SECRET", true))}</div>
-      ${Field("CurseForge · ключ API", blank("SHD_CF_KEY", true))}
-      ${Field("GitHub Releases · owner/repo", blank("SHD_RELEASES"))}
-      ${Field("Discord · Application ID (для Rich Presence)", blank("SHD_DISCORD_ID"))}
-      <small id="error" class="danger"></small><div class="split">${Button({ cmd: "clearProviders", label: "Сбросить", variant: "danger" })}<div class="row">${Button({ cmd: "cancel", label: "Отмена" })}${Button({ cmd: "providers", label: "Сохранить", ico: "Save", variant: "primary" })}</div></div></div>`;
-      modal.showModal();
-      return;
-    }
-    case "providers": {
-      const values = Object.fromEntries(
-        [...modal.querySelectorAll("input")].map((x) => [x.id, x.value]),
-      );
-      message = await call("providers", values);
-      modal.close();
-      break;
-    }
-    case "clearProviders":
-      message = await call("clearProviders");
-      modal.close();
-      break;
     case "manualFile":
       message = await call("manualFile", store.packTab);
       break;
     case "clone":
-      message = await call("clone");
+      openCloneModal();
+      return;
+    case "saveToWardrobe": {
+      const defaultName = `Скин ${(store.wardrobe?.length || 0) + 1}`;
+      modal.innerHTML = `<div class="stack">
+        <h2>Сохранить в Гардероб</h2>
+        <p>Текущий скин из редактора добавится в ваш Гардероб для быстрого переключения.</p>
+        ${Field("Название скина", `<input id="wardrobe-name" class="ui-input" maxlength="40" value="${esc(defaultName)}">`)}
+        <div class="split">
+          ${Button({ cmd: "cancel", label: "Отмена" })}
+          ${Button({ cmd: "confirmSaveWardrobe", label: "Сохранить", ico: "Save", variant: "primary" })}
+        </div>
+      </div>`;
+      modal.showModal();
+      document.querySelector<HTMLInputElement>("#wardrobe-name")?.select();
+      return;
+    }
+    case "confirmSaveWardrobe": {
+      const c = document.querySelector<HTMLCanvasElement>("#paint") as any;
+      const dataUrl = c?._exportMerged ? c._exportMerged() : c.toDataURL();
+      const slim = c?._isSlim ? !!c._isSlim() : false;
+      const skinName = val("wardrobe-name") || "Мой скин";
+      modal.close();
+      await call("wardrobeSaveCurrent", { name: skinName, dataUrl, slim });
+      message = "Скин добавлен в Гардероб";
+      break;
+    }
+    case "addToWardrobeModal": {
+      modal.innerHTML = `<div class="stack">
+        <h2>Добавить скин в Гардероб</h2>
+        <p>Загрузите готовый PNG-файл (64×64) или скачайте скин игрока по его нику.</p>
+        <div class="stack" style="gap:8px">
+          ${Button({ cmd: "wardrobeAddFileBtn", label: "Выбрать PNG-файл с компьютера…", ico: "FolderOpen" })}
+        </div>
+        <div class="stack" style="gap:6px;padding-top:6px;border-top:1px solid var(--border)">
+          <small>Или загрузить по нику игрока (Minecraft / Ely.by)</small>
+          <div class="row" style="gap:6px">
+            <input id="wardrobe-nick" class="ui-input grow" maxlength="16" placeholder="Например, Shadownighter">
+            ${Button({ cmd: "wardrobeAddNickBtn", label: "Загрузить", ico: "Download", variant: "primary" })}
+          </div>
+        </div>
+        <small id="error" class="danger"></small>
+        <div class="split"><span></span>${Button({ cmd: "cancel", label: "Закрыть" })}</div>
+      </div>`;
+      modal.showModal();
+      return;
+    }
+    case "wardrobeAddFileBtn":
+      message = (await call("wardrobeAddFile")) || "";
+      if (!message) return;
+      modal.close();
+      break;
+    case "wardrobeAddNickBtn":
+      message = await call("wardrobeAddByNick", { nick: val("wardrobe-nick") });
+      modal.close();
+      break;
+    case "wearWardrobe":
+      message = await call("wardrobeWear", { id: arg });
+      break;
+    case "editWardrobe": {
+      const w = store.wardrobe.find((x) => x.id === arg);
+      if (w) {
+        loadSkinUrlInStudio(w.url);
+        notify(`Скин «${w.name}» открыт в редакторе`, "info");
+      }
+      return;
+    }
+    case "delWardrobe":
+      message = await call("wardrobeDelete", { id: arg });
       break;
     case "restoreList": {
       const saved: any[] = await call("restoreList");
@@ -1693,13 +2065,18 @@ function syncHomePlayButton() {
   if (!playBtn) return;
   const span = playBtn.querySelector("span");
   const bar = playBtn.querySelector<HTMLElement>(".play-btn-bar");
+  const isBusyLaunch =
+    store.working &&
+    ["install", "java", "loader", "launch", "auth", "playing"].includes(
+      store.lastProgress.stage || "",
+    );
   if (store.state?.playing) {
     if (span) span.textContent = "Игра запущена";
     playBtn.disabled = true;
     bar?.remove();
     return;
   }
-  playBtn.disabled = false;
+  playBtn.disabled = isBusyLaunch;
   if (store.lastProgress.text) {
     if (span) span.textContent = store.lastProgress.text;
     if (typeof store.lastProgress.percent === "number") {
@@ -1988,6 +2365,15 @@ document.addEventListener("change", (e) => {
     void run(() => act("refreshShots"));
   }
   if (t.id === "source" || t.id === "sort") void run(() => act(t.id));
+  if (t.id === "compat-only-toggle") {
+    store.filter.compatibleOnly = t.checked;
+    store.filter.page = 0;
+    void run(async () => {
+      store.results = await call("search", store.filter);
+      store.searched = true;
+      await render();
+    });
+  }
   if (t.id === "set-color-hex" && /^#[\da-f]{6}$/i.test(t.value.trim())) {
     const c = t.value.trim().toLowerCase();
     const picker = document.querySelector<HTMLInputElement>("#set-color");
@@ -1999,35 +2385,108 @@ document.addEventListener("change", (e) => {
   }
 });
 
-// Drag & Drop файлов (.jar / .zip) в папку текущей сборки
-document.addEventListener("dragover", (e) => {
-  const zone = (e.target as HTMLElement)?.closest<HTMLElement>("#pack-drop-zone");
-  if (!zone) return;
+// Глобальный Drag & Drop по всему окну (.mrpack / .shdwn / .zip / .jar / .png)
+let globalDragDepth = 0;
+
+function showGlobalDropHint(show: boolean) {
+  dropOverlay.hidden = !show;
+  if (!show) {
+    dropOverlay.replaceChildren();
+    document.querySelector(".drop-card")?.classList.remove("is-dragover");
+    return;
+  }
+  const onPackDetail =
+    store.page === "Boxes" && store.packView === "detail" && !!currentPack();
+  const text =
+    store.page === "Shirt"
+      ? "Отпустите PNG-скин, чтобы добавить его в Гардероб и открыть в редакторе"
+      : onPackDetail && store.packTab !== "worlds"
+        ? `Отпустите файлы (${store.packTab === "mods" ? ".jar" : ".zip"}) или архив сборки (.mrpack / .shdwn)`
+        : "Отпустите архив сборки (.mrpack, .zip, .shdwn) для импорта";
+  dropOverlay.innerHTML = `<div class="drop-overlay-box">
+    ${icon("Download", 28)}
+    <strong>Перетащите файл сюда</strong>
+    <small>${esc(text)}</small>
+  </div>`;
+  document.querySelector(".drop-card")?.classList.add("is-dragover");
+}
+
+window.addEventListener("dragenter", (e) => {
+  if (!e.dataTransfer?.types?.includes("Files")) return;
   e.preventDefault();
-  zone.closest(".drop-card")?.classList.add("is-dragover");
+  globalDragDepth++;
+  showGlobalDropHint(true);
 });
 
-document.addEventListener("dragleave", (e) => {
-  const zone = (e.target as HTMLElement)?.closest<HTMLElement>("#pack-drop-zone");
-  if (!zone) return;
-  zone.closest(".drop-card")?.classList.remove("is-dragover");
+window.addEventListener("dragover", (e) => {
+  if (!e.dataTransfer?.types?.includes("Files")) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
 });
 
-document.addEventListener("drop", (e) => {
-  const zone = (e.target as HTMLElement)?.closest<HTMLElement>("#pack-drop-zone");
-  if (!zone) return;
+window.addEventListener("dragleave", () => {
+  if (globalDragDepth <= 0) return;
+  globalDragDepth--;
+  if (globalDragDepth === 0) showGlobalDropHint(false);
+});
+
+window.addEventListener("drop", (e) => {
+  if (!e.dataTransfer?.files?.length) return;
   e.preventDefault();
-  zone.closest(".drop-card")?.classList.remove("is-dragover");
-  const dir = zone.dataset.dropDir || "mods";
-  const dropped = [...(e.dataTransfer?.files || [])]
+  globalDragDepth = 0;
+  showGlobalDropHint(false);
+
+  const dropped = [...e.dataTransfer.files]
     .map((f) => api.getFilePath?.(f) || "")
     .filter(Boolean);
   if (!dropped.length) return;
-  void run(async () => {
-    const msg = await call("dropFiles", { dir, paths: dropped });
-    await render();
-    if (msg) notify(String(msg), "success");
-  });
+
+  const firstLower = dropped[0].toLowerCase();
+  // 1) Скины на странице Скины
+  if (store.page === "Shirt" && dropped.some((p) => p.toLowerCase().endsWith(".png"))) {
+    const pngs = dropped.filter((p) => p.toLowerCase().endsWith(".png"));
+    void run(async () => {
+      const msg = await call("wardrobeAddFile", { paths: pngs });
+      await render();
+      const latest = store.wardrobe?.[0];
+      if (latest) loadSkinUrlInStudio(latest.url);
+      if (msg) notify(String(msg), "success");
+    });
+    return;
+  }
+
+  // 2) Импорт архива сборки (.mrpack / .shdwn, или .zip если не во вкладке ресурспаков/шейдеров)
+  const onPackZipTab =
+    store.page === "Boxes" &&
+    store.packView === "detail" &&
+    (store.packTab === "resourcepacks" || store.packTab === "shaderpacks");
+  if (
+    firstLower.endsWith(".mrpack") ||
+    firstLower.endsWith(".shdwn") ||
+    (firstLower.endsWith(".zip") && !onPackZipTab)
+  ) {
+    void run(async () => {
+      const info = await call("inspectArchivePath", { path: dropped[0] });
+      if (info) openArchivePreviewModal(info);
+    });
+    return;
+  }
+
+  // 3) Файлы в текущую сборку (.jar / .zip)
+  if (currentPack() && store.page === "Boxes" && store.packView === "detail") {
+    const targetDir = firstLower.endsWith(".jar")
+      ? "mods"
+      : store.packTab === "shaderpacks"
+        ? "shaderpacks"
+        : "resourcepacks";
+    void run(async () => {
+      const msg = await call("dropFiles", { dir: targetDir, paths: dropped });
+      await render();
+      if (msg) notify(String(msg), "success");
+    });
+  } else {
+    notify("Откройте сборку или перетащите файл .mrpack / .shdwn", "info");
+  }
 });
 
 document.addEventListener("input", (e) => {
@@ -2035,7 +2494,17 @@ document.addEventListener("input", (e) => {
   if (t.id === "set-ram") {
     const lbl = document.querySelector("#ram-label");
     const v = Number(t.value);
-    if (lbl) lbl.textContent = v ? `${v} МБ` : "Авторекомендация";
+    if (lbl) lbl.textContent = v ? `${v} МБ` : "Авто";
+  }
+  if (t.id === "pack-search") {
+    store.packSearch = t.value;
+    void render().then(() => {
+      const el = document.querySelector<HTMLInputElement>("#pack-search");
+      if (el) {
+        el.focus();
+        el.setSelectionRange(store.packSearch.length, store.packSearch.length);
+      }
+    });
   }
   if (t.id === "cmd-input") {
     renderCommandPalette(t.value);
@@ -2097,6 +2566,11 @@ document.addEventListener("keydown", (e) => {
     }
     if (!ctxMenu.hidden) {
       hideContextMenu(ctxMenu);
+      return;
+    }
+    if (!modal.open && store.page === "Boxes" && store.packView === "detail") {
+      store.packView = "grid";
+      void render();
       return;
     }
   }

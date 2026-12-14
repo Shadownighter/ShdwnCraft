@@ -108,7 +108,11 @@ export function renderCatalog(): string {
       <div class="row" style="gap:8px">
         ${
           f.type !== "modpack" && st.packs.length
-            ? `<div style="min-width:170px">${Dropdown(
+            ? `<label class="row" style="gap:6px;cursor:pointer" title="Показывать только файлы для выбранной сборки (${esc(p?.mc || "")})">
+                <input type="checkbox" id="compat-only-toggle" class="ui-switch" ${f.compatibleOnly ? "checked" : ""}>
+                <small>Только под мою сборку</small>
+              </label>
+              <div style="min-width:170px">${Dropdown(
                 "choose",
                 Object.fromEntries(
                   st.packs.map((x) => [x.id, `${x.name} · ${x.mc}`]),

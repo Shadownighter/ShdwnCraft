@@ -35,6 +35,7 @@ OPTIMIZATION_PRESETS = {
         ("sk9rgfiA", "Embeddium", "Оптимизация рендеринга для Forge/NeoForge"),
         ("gvQqBUqZ", "Lithium", "Оптимизация физики, тиков и ИИ мобов"),
         ("uXXizFIs", "FerriteCore", "Снижение потребления оперативной памяти"),
+        ("nmDcB62a", "ModernFix", "Ускорение запуска и снижение расхода памяти"),
         ("NNAgCjsB", "Entity Culling", "Отсечение невидимых мобов и сущностей"),
         ("5ZwdcRci", "ImmediatelyFast", "Ускорение отрисовки интерфейса и сущностей"),
         ("YL57xq9U", "Iris Shaders", "Поддержка шейдеров"),
@@ -42,6 +43,7 @@ OPTIMIZATION_PRESETS = {
     "forge": [
         ("sk9rgfiA", "Embeddium", "Оптимизация рендеринга на базе Sodium"),
         ("uXXizFIs", "FerriteCore", "Снижение потребления оперативной памяти"),
+        ("nmDcB62a", "ModernFix", "Ускорение запуска и снижение расхода памяти"),
         ("NNAgCjsB", "Entity Culling", "Отсечение невидимых мобов и сущностей"),
         ("5ZwdcRci", "ImmediatelyFast", "Ускорение отрисовки интерфейса и сущностей"),
         ("Gchcooul", "Oculus", "Поддержка шейдеров для Embeddium"),
@@ -55,7 +57,7 @@ def api(path, params=None, cf=False):
         key = os.getenv("SHD_CF_KEY")
         need(
             key,
-            "Для CurseForge не настроен личный ключ API. Доступен Modrinth. См. Настройки → Подключения.",
+            "Каталог CurseForge временно недоступен. Попробуйте выбрать Modrinth.",
         )
         headers["x-api-key"] = key
     r = requests.get(
@@ -268,6 +270,7 @@ def search(d):
     cat = d.get("category", "")
     sort = d.get("sort", "relevance")
     page = max(0, min(100, int(d.get("page", 0))))
+    compat_only = d.get("compatibleOnly", True) is not False
     if d["source"] == "cf":
         cf_sort = {"relevance": 1, "downloads": 6, "updated": 3, "newest": 11}.get(sort, 6)
         cf_q = " ".join(part for part in [q, CF_CAT_KEYWORDS.get(cat, cat if cat else "")] if part)[:100]
@@ -280,9 +283,9 @@ def search(d):
             sortField=cf_sort,
             sortOrder="desc",
         )
-        if p and kind != "modpack":
+        if p and kind != "modpack" and compat_only:
             params["gameVersion"] = p["mc"]
-        if p and kind == "mod":
+        if p and kind == "mod" and compat_only:
             params["modLoaderType"] = LOADERS[p["loader"]]
         rows = api("mods/search", params, True)
         cf_loader_names = {1: "forge", 4: "fabric", 5: "quilt", 6: "neoforge"}
@@ -323,9 +326,9 @@ def search(d):
                 q_eff = (f"{q} {kw}" if q else kw)[:120]
         else:
             facets.append(["categories:" + slug(cat)])
-    if p and kind != "modpack":
+    if p and kind != "modpack" and compat_only:
         facets.append(["versions:" + p["mc"]])
-    if p and kind == "mod" and p["loader"] != "vanilla":
+    if p and kind == "mod" and p["loader"] != "vanilla" and compat_only:
         facets.append(["categories:" + p["loader"]])
     mr_index = sort if sort in ("relevance", "downloads", "updated", "newest") else "relevance"
     rows = api(
@@ -1185,7 +1188,14 @@ def _pick_fabric_icon(icon_field) -> str:
 
 
 def _read_jar_meta(jar_path: Path):
-    meta = {"loaders": [], "mcSpec": None, "modId": "", "modName": "", "iconPath": ""}
+    meta = {
+        "loaders": [],
+        "mcSpec": None,
+        "modId": "",
+        "modName": "",
+        "modVersion": "",
+        "iconPath": "",
+    }
     try:
         with zipfile.ZipFile(jar_path) as z:
             names = set(z.namelist())
@@ -1194,6 +1204,7 @@ def _read_jar_meta(jar_path: Path):
                 meta["loaders"].append("fabric")
                 meta["modId"] = str(info.get("id", ""))
                 meta["modName"] = str(info.get("name") or meta["modId"])
+                meta["modVersion"] = str(info.get("version") or "")
                 deps = info.get("depends") or {}
                 if isinstance(deps, dict) and "minecraft" in deps:
                     meta["mcSpec"] = deps["minecraft"]
@@ -1206,6 +1217,7 @@ def _read_jar_meta(jar_path: Path):
                     meta["modId"] = str(ql.get("id", ""))
                     md = ql.get("metadata") or {}
                     meta["modName"] = str(md.get("name") or meta["modId"])
+                    meta["modVersion"] = str(ql.get("version") or "")
                     meta["iconPath"] = _pick_fabric_icon(md.get("icon"))
             for toml_name, ldr in (("META-INF/neoforge.mods.toml", "neoforge"), ("META-INF/mods.toml", "forge")):
                 if toml_name in names and z.getinfo(toml_name).file_size < 1024**2:
@@ -1217,6 +1229,9 @@ def _read_jar_meta(jar_path: Path):
                         if not meta["modId"]:
                             meta["modId"] = str(m0.get("modId", ""))
                             meta["modName"] = str(m0.get("displayName") or meta["modId"])
+                            v_raw = str(m0.get("version") or "")
+                            if v_raw and not v_raw.startswith("${"):
+                                meta["modVersion"] = v_raw
                         if not meta["iconPath"] and isinstance(m0.get("logoFile"), str):
                             meta["iconPath"] = m0["logoFile"].lstrip("/")
                     if not meta["iconPath"] and isinstance(tdata.get("logoFile"), str):
@@ -1231,6 +1246,66 @@ def _read_jar_meta(jar_path: Path):
     except Exception:
         pass
     return meta
+
+
+def mod_versions(d):
+    source = d.get("source")
+    project_id = str(d.get("projectId") or "")
+    p = d.get("pack") or {}
+    need(source in ("mr", "cf") and project_id, "Не указан проект мода")
+    if source == "mr":
+        params = {}
+        if p.get("mc"):
+            params["game_versions"] = json.dumps([p["mc"]])
+        if p.get("loader") and p["loader"] != "vanilla":
+            params["loaders"] = json.dumps([p["loader"]])
+        rows = api("project/" + slug(project_id) + "/version", params)
+        out = []
+        for v in (rows or [])[:25]:
+            files = v.get("files") or []
+            primary = next((i for i in files if i.get("primary")), files[0] if files else {})
+            out.append(
+                dict(
+                    id=v["id"],
+                    versionNumber=v.get("version_number") or v["id"],
+                    releaseType=v.get("version_type", "release"),
+                    datePublished=v.get("date_published", ""),
+                    fileName=primary.get("filename", ""),
+                )
+            )
+        return out
+    params = {"pageSize": 25}
+    if p.get("mc"):
+        params["gameVersion"] = p["mc"]
+    if p.get("loader") and p["loader"] in LOADERS:
+        params["modLoaderType"] = LOADERS[p["loader"]]
+    rows = api(f"mods/{int(project_id)}/files", params, True)
+    rtype = {1: "release", 2: "beta", 3: "alpha"}
+    return [
+        dict(
+            id=str(f["id"]),
+            versionNumber=f.get("displayName") or f["fileName"],
+            releaseType=rtype.get(f.get("releaseType", 1), "release"),
+            datePublished=f.get("fileDate", ""),
+            fileName=f.get("fileName", ""),
+        )
+        for f in (rows or [])[:25]
+        if f.get("downloadUrl")
+    ]
+
+
+def switch_mod_version(folder: Path, d):
+    source = d.get("source")
+    project_id = str(d.get("projectId") or "")
+    version_id = str(d.get("versionId") or "")
+    p = d["pack"]
+    need(source in ("mr", "cf") and project_id and version_id, "Укажите версию мода")
+    ref = (
+        {"mr": slug(project_id), "version": slug(version_id)}
+        if source == "mr"
+        else {"cf": int(project_id), "file": int(version_id)}
+    )
+    return install_content(folder, ref, "mod", p)
 
 
 def inspect_mods(folder: Path, icons_dir: Path, p):
@@ -1252,7 +1327,10 @@ def inspect_mods(folder: Path, icons_dir: Path, p):
         "forge": "Forge",
         "neoforge": "NeoForge",
     }
+    refs = records(folder)
     files_out = {}
+    active_id_counts = {}
+    parsed = []
     best_icon = None  # (score, jar_path, icon_path)
     for jar in mods_dir.iterdir():
         if not jar.is_file() or jar.is_symlink():
@@ -1261,6 +1339,12 @@ def inspect_mods(folder: Path, icons_dir: Path, p):
         if not (low.endswith(".jar") or low.endswith(".jar.disabled")):
             continue
         meta = _read_jar_meta(jar)
+        parsed.append((jar, low, meta))
+        mid = (meta["modId"] or "").strip().lower()
+        if mid and mid != "examplemod" and not low.endswith(".disabled"):
+            active_id_counts[mid] = active_id_counts.get(mid, 0) + 1
+
+    for jar, low, meta in parsed:
         detected = list(dict.fromkeys(meta["loaders"]))
         compat = True
         reasons = []
@@ -1274,16 +1358,30 @@ def inspect_mods(folder: Path, icons_dir: Path, p):
                 reasons.append(f"Мод для {found_names}, а сборка на {loader_ru.get(pack_loader, pack_loader)}")
         if compat and meta["mcSpec"] and not _mc_spec_compatible(meta["mcSpec"], mc_ver):
             compat = False
-            reasons.append(f"Требует Minecraft {meta['mcSpec']}, в сборке {mc_ver}")
+            reasons.append(f"Нужен Minecraft {meta['mcSpec']}, в сборке {mc_ver}")
+        mid = (meta["modId"] or "").strip().lower()
+        is_dup = bool(mid and not low.endswith(".disabled") and active_id_counts.get(mid, 0) > 1)
+        rel_key = "mods/" + (jar.name[:-9] if low.endswith(".disabled") else jar.name)
+        ref = refs.get(rel_key)
+        managed = None
+        if isinstance(ref, dict):
+            if "mr" in ref:
+                managed = {"source": "mr", "projectId": str(ref["mr"]), "currentVersion": str(ref.get("version", ""))}
+            elif "cf" in ref:
+                managed = {"source": "cf", "projectId": str(ref["cf"]), "currentVersion": str(ref.get("file", ""))}
         files_out[jar.name] = {
             "compatible": compat,
             "reason": "; ".join(reasons),
             "modName": meta["modName"] or "",
+            "modId": meta["modId"] or "",
+            "modVersion": meta["modVersion"] or "",
+            "duplicate": is_dup,
             "detectedLoaders": detected,
+            "managed": managed,
         }
         if compat and meta["iconPath"] and not low.endswith(".disabled"):
-            mid = (meta["modId"] or jar.stem).lower()
-            is_lib = mid in _LIB_MOD_HINTS or mid.endswith(("-api", "_api", "-lib", "_lib", "core", "library"))
+            mid_icon = (meta["modId"] or jar.stem).lower()
+            is_lib = mid_icon in _LIB_MOD_HINTS or mid_icon.endswith(("-api", "_api", "-lib", "_lib", "core", "library"))
             score = (-500.0 if is_lib else 100.0) + min(jar.stat().st_size / 1_048_576, 80.0)
             if best_icon is None or score > best_icon[0]:
                 best_icon = (score, jar, meta["iconPath"])
@@ -1335,6 +1433,10 @@ def process(d):
         return inspect_archive(d["path"])
     if cmd == "inspectMods":
         return inspect_mods(base / p["id"], root / "icons", p)
+    if cmd == "modVersions":
+        return mod_versions(d)
+    if cmd == "switchModVersion":
+        return switch_mod_version(base / p["id"], d)
     if cmd == "export":
         return export_pack(base / p["id"], d["path"], p, d.get("mode", "light"))
     with tempfile.TemporaryDirectory(dir=base) as work:

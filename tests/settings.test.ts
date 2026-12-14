@@ -108,6 +108,27 @@ test("миграция состояния 0.2.0 к актуальной схем
   assert.equal(custom.adaptiveGlow, false);
   assert.equal(custom.density, "compact");
   assert.equal(custom.fontStyle, "gaming");
+  assert.equal(next.memoryMode, "auto");
+
+  // Бесшовная миграция с 1.0.0-rc.1 и повреждёнными/устаревшими полями
+  const brokenRc1 = normalizeState({
+    packs: [
+      { id: "p-ok", name: "", mc: "1.21.4", loader: "unknown", icon: "javascript:bad", ram: -5 },
+      { bad: true },
+    ],
+    users: [{ id: "local:a", name: "Alex", kind: "Локальный" }, { id: "bad", kind: "Other" }],
+    current: "missing-id",
+    active: "missing-user",
+    memoryMode: "smooth",
+  });
+  assert.equal(brokenRc1.packs.length, 1);
+  assert.equal(brokenRc1.packs[0].name, "Minecraft 1.21.4");
+  assert.equal(brokenRc1.packs[0].loader, "vanilla");
+  assert.equal(brokenRc1.packs[0].icon, "auto");
+  assert.equal(brokenRc1.packs[0].ram, 0);
+  assert.equal(brokenRc1.current, "p-ok");
+  assert.equal(brokenRc1.active, "local:a");
+  assert.equal(brokenRc1.memoryMode, "smooth");
 });
 
 test("валидация умных иконок сборки", () => {

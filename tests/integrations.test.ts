@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { configure, checked, environmentFor } from "../src/integrations";
+import {
+  DEFAULT_INTEGRATIONS,
+  configure,
+  checked,
+  environmentFor,
+} from "../src/integrations";
 
 test("Проверка канала и формата приложения", () => {
   for (const invalid of [
@@ -13,6 +18,8 @@ test("Проверка канала и формата приложения", () 
   assert.equal(checked("SHD_RELEASES", " MyTeam/My-repo "), "MyTeam/My-repo");
   assert.throws(() => checked("SHD_MSA_ID", "incorrect"));
   assert.throws(() => checked("SHD_CF_KEY", "a\rb"));
+  assert.equal(DEFAULT_INTEGRATIONS.SHD_ELY_ID, "shdwncraft");
+  assert.equal(DEFAULT_INTEGRATIONS.SHD_RELEASES, "Shadownighter/ShdwnCraft");
 });
 
 test("Обновление только заполненных полей и защита каждого значения", () => {
@@ -51,6 +58,8 @@ test("Рабочий процесс получает только нужные �
     "checkUpdates",
     "updateMods",
     "inspectArchive",
+    "modVersions",
+    "switchModVersion",
   ]) {
     assert.deepEqual(run(c), { Path: "test", SHD_CF_KEY: "SHD_CF_KEY" });
   }
@@ -58,7 +67,6 @@ test("Рабочий процесс получает только нужные �
   assert.deepEqual(run("auth", "Ely.by"), {
     Path: "test",
     SHD_ELY_ID: "SHD_ELY_ID",
-    SHD_ELY_SECRET: "SHD_ELY_SECRET",
   });
   assert.throws(() => checked("SHD_DISCORD_ID", "not-digits"));
   assert.equal(checked("SHD_DISCORD_ID", " 123456789012345678 "), "123456789012345678");

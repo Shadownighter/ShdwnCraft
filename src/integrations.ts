@@ -1,13 +1,19 @@
 export const slots = [
   "SHD_MSA_ID",
   "SHD_ELY_ID",
-  "SHD_ELY_SECRET",
   "SHD_CF_KEY",
   "SHD_RELEASES",
   "SHD_DISCORD_ID",
 ] as const;
 export type Slot = (typeof slots)[number];
 export type Settings = Partial<Record<Slot, string>>;
+
+/** Публичные параметры по умолчанию для релиза (без приватных секретов). */
+export const DEFAULT_INTEGRATIONS: Partial<Record<Slot, string>> = {
+  SHD_RELEASES: "Shadownighter/ShdwnCraft",
+  SHD_ELY_ID: "shdwncraft",
+};
+
 export function checked(k: Slot, raw: string) {
   const value = raw.trim();
   if (!value || value.length > 2048 || /[\x00-\x1f\x7f]/.test(value))
@@ -25,6 +31,7 @@ export function checked(k: Slot, raw: string) {
     throw Error("Discord Application ID должен состоять из 17–20 цифр");
   return value;
 }
+
 export function configure(
   previous: Settings,
   changes: Settings,
@@ -38,6 +45,7 @@ export function configure(
   }
   return next;
 }
+
 export function environmentFor(
   cmd: string,
   kind: string,
@@ -52,7 +60,7 @@ export function environmentFor(
       ? kind === "Microsoft"
         ? ["SHD_MSA_ID"]
         : kind === "Ely.by"
-          ? ["SHD_ELY_ID", "SHD_ELY_SECRET"]
+          ? ["SHD_ELY_ID"]
           : []
       : [
             "install",
@@ -62,6 +70,8 @@ export function environmentFor(
             "checkUpdates",
             "updateMods",
             "inspectArchive",
+            "modVersions",
+            "switchModVersion",
           ].includes(cmd)
         ? ["SHD_CF_KEY"]
         : [];

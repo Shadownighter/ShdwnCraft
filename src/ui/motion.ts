@@ -186,12 +186,22 @@ export function applyAdaptiveGlow(
 ): void {
   const seq = ++glowSeq;
   const root = document.documentElement;
+  const notifyTray = (hex: string) => {
+    try {
+      (window as any).shd?.setTrayGlow?.(hex);
+    } catch {
+      // ignore tray ipc unavailable
+    }
+  };
   if (!enabled || !imageUrl || imageUrl === "./hero.jpg" || document.body.classList.contains("low-spec")) {
     root.style.setProperty("--glow-a", fallbackHex);
+    notifyTray(fallbackHex);
     return;
   }
   void extractDominantColor(imageUrl).then((hex) => {
     if (seq !== glowSeq) return;
-    root.style.setProperty("--glow-a", hex || fallbackHex);
+    const finalHex = hex || fallbackHex;
+    root.style.setProperty("--glow-a", finalHex);
+    notifyTray(finalHex);
   });
 }

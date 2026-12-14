@@ -192,6 +192,60 @@ class Test(unittest.TestCase):
             self.assertTrue(res["autoIconUpdated"])
             self.assertEqual((icons_dir / "auto-p-123.png").read_bytes(), png_bytes)
 
+            # Дубликат modId в mods/
+            with zipfile.ZipFile(mods / "create-dup.jar", "w") as z:
+                z.writestr(
+                    "fabric.mod.json",
+                    json.dumps(
+                        {
+                            "id": "create",
+                            "name": "Create",
+                            "version": "6.0.1",
+                            "depends": {"minecraft": "~1.21"},
+                        }
+                    ),
+                )
+            res_dup = catalog.inspect_mods(
+                folder,
+                icons_dir,
+                {"id": "p-123", "mc": "1.21.1", "loader": "fabric"},
+            )
+            self.assertTrue(res_dup["files"]["create-good.jar"]["duplicate"])
+            self.assertTrue(res_dup["files"]["create-dup.jar"]["duplicate"])
+            self.assertEqual(res_dup["files"]["create-dup.jar"]["modVersion"], "6.0.1")
+
+    def test_neoforge_versions_and_jvm_modes(self):
+        nf_list = [
+            "20.4.230",
+            "20.4.237",
+            "21.1.60",
+            "21.1.77",
+            "26.1.0.10",
+            "26.1.0.25",
+            "26.1.1.4",
+        ]
+        self.assertEqual(
+            engine.neoforge_versions_for_mc("1.21.1", nf_list),
+            ["21.1.77", "21.1.60"],
+        )
+        self.assertEqual(
+            engine.neoforge_versions_for_mc("26.1", nf_list),
+            ["26.1.0.25", "26.1.0.10"],
+        )
+        self.assertEqual(
+            engine.neoforge_versions_for_mc("26.1.1", nf_list),
+            ["26.1.1.4"],
+        )
+        self.assertEqual(engine.neoforge_versions_for_mc("26.9", nf_list), [])
+
+        large_args = engine._parse_jvm_args("", 6144, "large", 21)
+        self.assertIn("-Xmx6144M", large_args)
+        self.assertIn("-XX:+UseG1GC", large_args)
+        smooth_args = engine._parse_jvm_args("", 8192, "smooth", 21)
+        self.assertIn("-XX:+UseZGC", smooth_args)
+        smooth_j17 = engine._parse_jvm_args("", 4096, "smooth", 17)
+        self.assertIn("-XX:+UseG1GC", smooth_j17)
+
 
 if __name__ == "__main__":
     unittest.main()

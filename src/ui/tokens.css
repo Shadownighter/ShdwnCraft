@@ -26,7 +26,7 @@
   --card-pad: 18px;
   --grid-gap: 14px;
   --row-pad: 10px 12px;
-  --hero-min-h: 365px;
+  --hero-min-h: clamp(360px, 44vh, 430px);
   --font-display: "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Mono", Consolas, monospace;
   --r-sm: 8px;
@@ -85,7 +85,7 @@
   --card-pad: 13px;
   --grid-gap: 10px;
   --row-pad: 7px 10px;
-  --hero-min-h: 320px;
+  --hero-min-h: clamp(310px, 40vh, 360px);
   font-size: 13.5px;
 }
 

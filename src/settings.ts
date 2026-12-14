@@ -18,6 +18,7 @@ export type CloseAction = "tray" | "quit";
 export type LaunchAction = "tray" | "keep" | "quit";
 export type UiDensity = "default" | "compact";
 export type UiFontStyle = "sans" | "gaming";
+export type MemoryMode = "auto" | "large" | "smooth";
 
 export const packEmblems = [
   "sword",
@@ -91,6 +92,7 @@ export type State = {
   adaptiveGlow?: boolean;
   density?: UiDensity;
   fontStyle?: UiFontStyle;
+  memoryMode?: MemoryMode;
 };
 
 export const defaults: State = {
@@ -115,6 +117,7 @@ export const defaults: State = {
   adaptiveGlow: true,
   density: "default",
   fontStyle: "sans",
+  memoryMode: "auto",
 };
 
 export const symbol = [
@@ -223,16 +226,35 @@ export function normalizeState(raw: Record<string, unknown>): State {
       ? raw.backupLimit
       : defaults.backupLimit;
   const packs = Array.isArray(raw.packs)
-    ? raw.packs.map((p: Pack) => ({
-        ...p,
-        favorite: !!p.favorite,
-        playTime:
-          typeof p.playTime === "number" && p.playTime >= 0 ? p.playTime : 0,
-        cover: typeof p.cover === "string" ? p.cover : "",
-        accountId: typeof p.accountId === "string" ? p.accountId : "",
-      }))
+    ? raw.packs
+        .filter((p): p is Pack => !!p && typeof p === "object" && typeof (p as Pack).id === "string" && typeof (p as Pack).mc === "string")
+        .map((p: Pack) => ({
+          ...p,
+          name: typeof p.name === "string" && p.name.trim() ? p.name.trim().slice(0, 60) : `Minecraft ${p.mc}`,
+          loader: loaders.some((l) => l === p.loader) ? p.loader : "vanilla",
+          build: typeof p.build === "string" ? p.build : "",
+          icon: isValidPackIcon(p.icon) ? p.icon : "auto",
+          ram: typeof p.ram === "number" && Number.isInteger(p.ram) && (p.ram === 0 || (p.ram >= 1024 && p.ram <= 65536)) ? p.ram : 0,
+          java: typeof p.java === "string" ? p.java : "",
+          favorite: !!p.favorite,
+          playTime:
+            typeof p.playTime === "number" && Number.isFinite(p.playTime) && p.playTime >= 0
+              ? p.playTime
+              : 0,
+          cover: typeof p.cover === "string" ? p.cover : "",
+          accountId: typeof p.accountId === "string" ? p.accountId : "",
+        }))
     : [];
-  const users = Array.isArray(raw.users) ? (raw.users as User[]) : [];
+  const users = Array.isArray(raw.users)
+    ? raw.users.filter(
+        (u): u is User =>
+          !!u &&
+          typeof u === "object" &&
+          typeof (u as User).id === "string" &&
+          typeof (u as User).name === "string" &&
+          ["Microsoft", "Ely.by", "Локальный"].includes((u as User).kind),
+      )
+    : [];
   const favoriteProjects = Array.isArray(raw.favoriteProjects)
     ? raw.favoriteProjects.filter((x): x is string => typeof x === "string")
     : [];
@@ -254,11 +276,21 @@ export function normalizeState(raw: Record<string, unknown>): State {
     typeof raw.defaultJava === "string" ? raw.defaultJava : "";
   const density: UiDensity = raw.density === "compact" ? "compact" : "default";
   const fontStyle: UiFontStyle = raw.fontStyle === "gaming" ? "gaming" : "sans";
+  const memoryMode: MemoryMode =
+    raw.memoryMode === "large" || raw.memoryMode === "smooth"
+      ? raw.memoryMode
+      : "auto";
+  const currentId = typeof raw.current === "string" && packs.some((p) => p.id === raw.current)
+    ? raw.current
+    : packs[0]?.id || "";
+  const activeId = typeof raw.active === "string" && users.some((u) => u.id === raw.active)
+    ? raw.active
+    : users[0]?.id || "";
   return {
     packs,
     users,
-    current: typeof raw.current === "string" ? raw.current : "",
-    active: typeof raw.active === "string" ? raw.active : "",
+    current: currentId,
+    active: activeId,
     color,
     motion: raw.motion === undefined ? true : !!raw.motion,
     theme,
@@ -276,5 +308,6 @@ export function normalizeState(raw: Record<string, unknown>): State {
     adaptiveGlow: raw.adaptiveGlow === undefined ? true : !!raw.adaptiveGlow,
     density,
     fontStyle,
+    memoryMode,
   };
 }

@@ -124,7 +124,7 @@ def oauth(kind, refresh=""):
         client and (ms or True),
         "Для входа через "
         + kind
-        + " нужна регистрация приложения. См. Настройки → Подключения.",
+        + " не настроен идентификатор приложения.",
     )
     redirect = "http://localhost:38643/"
     ely_verifier = ""
@@ -277,11 +277,75 @@ def offline(name):
     return dict(id=uuid.UUID(bytes=digest, version=3).hex, name=name, token="0")
 
 
+NEOFORGE_MAVEN_VERSIONS_URL = (
+    "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge"
+)
+
+
+def neoforge_versions_for_mc(mc_ver: str, all_versions: list[str]) -> list[str]:
+    """Фильтрует релизные версии NeoForge под 1.20.x, 1.21.x и 26.x (от новых к старым)."""
+    mc_clean = str(mc_ver or "").strip()
+    if not mc_clean or not isinstance(all_versions, list):
+        return []
+    parts = mc_clean.split(".")
+    prefixes: list[str] = []
+    if parts[0] == "1" and len(parts) >= 2:
+        minor = parts[1]
+        patch = parts[2] if len(parts) >= 3 else "0"
+        prefixes.append(f"{minor}.{patch}.")
+    else:
+        # Версии формата 26.1 -> 26.1.0.*, 26.1.1 -> 26.1.1.*
+        if len(parts) == 2:
+            prefixes.append(f"{parts[0]}.{parts[1]}.0.")
+            prefixes.append(f"{parts[0]}.{parts[1]}.")
+        elif len(parts) >= 3:
+            prefixes.append(f"{parts[0]}.{parts[1]}.{parts[2]}.")
+
+    matched: list[str] = []
+    for raw in all_versions:
+        v = str(raw or "").strip()
+        if not v or v.startswith("0."):
+            continue
+        if len(parts) == 2 and parts[0] != "1":
+            if v.startswith(prefixes[0]):
+                matched.append(v)
+            elif v.startswith(prefixes[1]):
+                rest = v[len(prefixes[1]) :]
+                first_seg = rest.split(".", 1)[0].split("-", 1)[0]
+                if first_seg == "0" or "." not in rest:
+                    matched.append(v)
+        elif any(v.startswith(pref) for pref in prefixes):
+            matched.append(v)
+    matched.reverse()
+    return matched
+
+
+def neoforge_loader_versions(mc_ver: str) -> list[str]:
+    if not mc_ver:
+        return []
+    try:
+        r = requests.get(NEOFORGE_MAVEN_VERSIONS_URL, timeout=15)
+        if r.ok:
+            data = r.json()
+            versions = neoforge_versions_for_mc(mc_ver, data.get("versions") or [])
+            if versions:
+                return versions
+    except Exception:
+        pass
+    try:
+        mod = mc.mod_loader.get_mod_loader("neoforge")
+        return list(mod.get_loader_versions(mc_ver, False))
+    except Exception:
+        return []
+
+
 def loader_versions(d):
     loader = d.get("loader", "vanilla")
     mc_ver = d.get("mc", "")
     if loader == "vanilla" or not mc_ver:
         return []
+    if loader == "neoforge":
+        return neoforge_loader_versions(mc_ver)[:40]
     mod = mc.mod_loader.get_mod_loader(loader)
     try:
         items = mod.get_loader_versions(mc_ver, False)
@@ -304,19 +368,38 @@ def _read_crash_tail(folder: Path) -> str:
     return "\n".join(chunks)[-32768:]
 
 
-def _parse_jvm_args(raw: str, ram: int):
+def _parse_jvm_args(raw: str, ram: int, memory_mode: str = "auto", java_major: int = 21):
     args = ["-Xmx" + str(ram) + "M"]
-    if not raw or not isinstance(raw, str):
-        return args
-    try:
-        extra = shlex.split(raw, posix=False)
-    except ValueError:
-        extra = raw.split()
-    for token in extra:
-        t = token.strip().strip('"')
-        if not t or t.startswith("-Xmx"):
-            continue
-        args.append(t)
+    user_tokens = []
+    if raw and isinstance(raw, str):
+        try:
+            extra = shlex.split(raw, posix=False)
+        except ValueError:
+            extra = raw.split()
+        for token in extra:
+            t = token.strip().strip('"')
+            if not t or t.startswith("-Xmx"):
+                continue
+            user_tokens.append(t)
+
+    has_gc_flag = any("Use" in t and "GC" in t for t in user_tokens)
+    if not has_gc_flag:
+        if memory_mode == "smooth" and java_major >= 21:
+            args.extend(["-XX:+UseZGC", "-XX:+ZGenerational"])
+        elif memory_mode in ("large", "smooth"):
+            args.extend([
+                "-XX:+UseG1GC",
+                "-XX:+ParallelRefProcEnabled",
+                "-XX:MaxGCPauseMillis=200",
+                "-XX:+UnlockExperimentalVMOptions",
+                "-XX:+DisableExplicitGC",
+                "-XX:G1NewSizePercent=30",
+                "-XX:G1MaxNewSizePercent=40",
+                "-XX:G1HeapRegionSize=8M",
+                "-XX:G1ReservePercent=20",
+            ])
+
+    args.extend(user_tokens)
     return args
 
 
@@ -410,6 +493,7 @@ def game(d):
         java and Path(java).is_file(),
         "Java не найдена. Укажите java.exe в настройках сборки.",
     )
+    detected_java_major = int(runtime.get("javaMajorVersion") or 21)
     if p["java"]:
         s = subprocess.run(
             [java, "-version"], capture_output=True, timeout=15
@@ -419,25 +503,67 @@ def game(d):
             major and int(major[1]) >= runtime["javaMajorVersion"],
             "Нужна Java " + str(runtime["javaMajorVersion"]) + " или новее.",
         )
+        detected_java_major = int(major[1])
     if install:
         version = v
         build = ""
         if loader != "vanilla":
             progress("Установка " + loader + "…", stage="loader")
-            mod = mc.mod_loader.get_mod_loader(loader)
-            build = (
-                p["build"]
-                or (info.get("build") if ready else None)
-                or mod.get_latest_loader_version(v)
-            )
-            need(
-                build in mod.get_loader_versions(v, False),
-                "Нет совместимой версии " + loader + " для " + v,
-            )
-            with installer_output():
-                version = mod.install(
-                    v, str(base), loader_version=build, callback=cb, java=str(java)
+            if loader == "neoforge":
+                nf_versions = neoforge_loader_versions(v)
+                need(
+                    nf_versions,
+                    f"Для Minecraft {v} ещё нет версий NeoForge. Попробуйте выбрать другую версию игры или Fabric.",
                 )
+                build = p["build"] or (info.get("build") if ready else None) or nf_versions[0]
+                need(
+                    build in nf_versions,
+                    f"Выбранная версия NeoForge ({build}) не подходит для Minecraft {v}.",
+                )
+                mod = mc.mod_loader.get_mod_loader("neoforge")
+                with installer_output():
+                    if mod.is_minecraft_version_supported(v):
+                        version = mod.install(
+                            v, str(base), loader_version=build, callback=cb, java=str(java)
+                        )
+                    else:
+                        import tempfile
+                        lp = base / "launcher_profiles.json"
+                        if not lp.exists():
+                            lp.write_text(json.dumps({"profiles": {}}), encoding="utf8")
+                        inst_url = f"https://maven.neoforged.net/releases/net/neoforged/neoforge/{build}/neoforge-{build}-installer.jar"
+                        with tempfile.TemporaryDirectory(prefix="shd-nf-") as nf_tmp:
+                            inst_jar = Path(nf_tmp) / "neoforge-installer.jar"
+                            r_inst = requests.get(inst_url, timeout=45, stream=True)
+                            r_inst.raise_for_status()
+                            with inst_jar.open("wb") as fout:
+                                for chunk in r_inst.iter_content(131072):
+                                    if chunk:
+                                        fout.write(chunk)
+                            subprocess.run(
+                                [str(java), "-jar", str(inst_jar), "--install-client", str(base)],
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE,
+                                cwd=nf_tmp,
+                                check=True,
+                            )
+                        version = f"neoforge-{build}"
+                        mc.install.install_minecraft_version(version, str(base), callback=cb)
+            else:
+                mod = mc.mod_loader.get_mod_loader(loader)
+                build = (
+                    p["build"]
+                    or (info.get("build") if ready else None)
+                    or mod.get_latest_loader_version(v)
+                )
+                need(
+                    build in mod.get_loader_versions(v, False),
+                    "Нет совместимой версии " + loader + " для " + v,
+                )
+                with installer_output():
+                    version = mod.install(
+                        v, str(base), loader_version=build, callback=cb, java=str(java)
+                    )
         marker.parent.mkdir(exist_ok=True)
         temp = marker.with_suffix(".tmp")
         temp.write_text(
@@ -467,11 +593,18 @@ def game(d):
         "token": ident["token"],
         "gameDirectory": str(folder),
         "executablePath": str(java),
-        "jvmArguments": _parse_jvm_args(p.get("jvmArgs", ""), d["ram"]),
+        "jvmArguments": _parse_jvm_args(
+            p.get("jvmArgs", ""),
+            d["ram"],
+            str(d.get("memoryMode") or "auto"),
+            detected_java_major,
+        ),
         "launcherName": "ShdwnCraft",
         "launcherVersion": d.get("launcherVersion", LAUNCHER_VERSION),
         "enableLoggingConfig": True,
     }
+    if d.get("quickPlayWorld"):
+        options["quickPlaySingleplayer"] = str(d["quickPlayWorld"])
     w = int(p.get("windowWidth") or 0)
     h = int(p.get("windowHeight") or 0)
     if w >= 640 and h >= 480:
@@ -501,7 +634,7 @@ def game(d):
         log_f = launch_log.open("w", encoding="utf8", errors="replace")
         subprocess.Popen(
             cmd,
-            cwd=folder,
+            cwd=str(folder),
             env=clean,
             stdin=subprocess.DEVNULL,
             stdout=log_f,
@@ -514,7 +647,7 @@ def game(d):
     with launch_log.open("w", encoding="utf8", errors="replace") as log_file:
         with subprocess.Popen(
             cmd,
-            cwd=folder,
+            cwd=str(folder),
             env=clean,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,

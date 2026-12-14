@@ -52,7 +52,8 @@ export function renderScreenshots(): string {
                 <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(s.packName)}</div>
                 <small style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(fmtDate(s.mtime))} · ${fmtBytes(s.sizeBytes)}</small>
               </div>
-              <div class="row" style="gap:4px;flex-wrap:nowrap">
+              <div class="row hover-reveal" style="gap:4px;flex-wrap:nowrap">
+                ${Button({ cmd: `setShotCover:${idx}`, ico: "ImageIcon", variant: "icon", title: "Сделать обложкой сборки" })}
                 ${Button({ cmd: `copyShot:${idx}`, ico: "Copy", variant: "icon", title: "Копировать в буфер" })}
                 ${Button({ cmd: `revealShot:${idx}`, ico: "FolderOpen", variant: "icon", title: "Открыть в проводнике" })}
                 ${Button({ cmd: `deleteShot:${idx}`, ico: "Trash2", variant: "icon", extraClass: "is-danger", title: "Удалить в корзину" })}
