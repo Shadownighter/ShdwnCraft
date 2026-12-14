@@ -658,7 +658,18 @@ async function render() {
   }
   if (store.page === "Shirt") {
     const u = currentUser();
-    mountSkinStudio((m) => notify(m, "error"), u?.skinUrl, u?.id);
+    mountSkinStudio(
+      (m) => notify(m, "error"),
+      u?.skinUrl,
+      u?.id,
+      store.state?.defaultSteveUrl || "",
+      async () => {
+        const res = await api.call("defaultSteve");
+        const url = String(res?.value || "");
+        if (url && store.state) store.state.defaultSteveUrl = url;
+        return url;
+      },
+    );
   }
   if (store.lightboxIndex >= 0) renderLightbox();
 

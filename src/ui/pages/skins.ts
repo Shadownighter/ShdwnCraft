@@ -221,6 +221,8 @@ export function mountSkinStudio(
   onError: (msg: string) => void,
   profileSkinUrl = "",
   profileId = "",
+  defaultSteveUrl = "",
+  resolveDefaultSteve?: () => Promise<string>,
 ): void {
   const c = document.querySelector<HTMLCanvasElement>("#paint")!;
   const ctx = c.getContext("2d", { willReadFrequently: true })!;
@@ -239,8 +241,10 @@ export function mountSkinStudio(
 
   toolMode = "brush";
   activeLayer = "base";
+  let cachedSteveUrl = defaultSteveUrl;
+  let loadSeq = 0;
 
-  const skinSig = `${profileId}|${profileSkinUrl}`;
+  const skinSig = `${profileId}|${profileSkinUrl || defaultSteveUrl}`;
   const shouldAutoLoadProfile = !userEdited && skinSig !== lastLoadedSkinSig;
 
   if (skinBaseData && skinOverlayData && !shouldAutoLoadProfile) {
@@ -298,22 +302,48 @@ export function mountSkinStudio(
     viewer?.loadSkin(mergeCanvas, { model: slim ? "slim" : "default" });
   }
 
-  function loadUrlIntoStudio(url: string) {
+  function loadUrlIntoStudio(url: string, seq = loadSeq) {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
-      if (img.naturalWidth < 64) return;
+      if (seq !== loadSeq || img.naturalWidth < 64) return;
       applySkinImage(img, baseCtx, overCtx);
       sync();
+    };
+    img.onerror = () => {
+      if (seq !== loadSeq) return;
+      onError("Не удалось загрузить текстуру скина");
     };
     img.src = url;
   }
 
-  if (shouldAutoLoadProfile && profileSkinUrl) {
-    loadUrlIntoStudio(profileSkinUrl);
+  function loadOfficialSteve(markEdited: boolean) {
+    const seq = ++loadSeq;
+    if (cachedSteveUrl) {
+      loadUrlIntoStudio(cachedSteveUrl, seq);
+      return;
+    }
+    drawPreset(baseCtx, overCtx, "steve");
+    sync();
+    if (!resolveDefaultSteve) return;
+    void resolveDefaultSteve()
+      .then((url) => {
+        if (!url || seq !== loadSeq) return;
+        cachedSteveUrl = url;
+        if (markEdited || !userEdited) {
+          loadUrlIntoStudio(url, seq);
+        }
+      })
+      .catch(() => {});
+  }
+
+  if (shouldAutoLoadProfile) {
+    if (profileSkinUrl) loadUrlIntoStudio(profileSkinUrl);
+    else loadOfficialSteve(false);
   }
 
   function push() {
+    loadSeq++;
     userEdited = true;
     history.push({
       base: baseCtx.getImageData(0, 0, 64, 64),
@@ -513,6 +543,10 @@ export function mountSkinStudio(
         const kind = btn.dataset.cmd!.split(":")[1];
         if (kind === "profile" && profileSkinUrl) {
           loadUrlIntoStudio(profileSkinUrl);
+          return;
+        }
+        if (kind === "steve") {
+          loadOfficialSteve(true);
           return;
         }
         drawPreset(

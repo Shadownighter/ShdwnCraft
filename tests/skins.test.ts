@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fetchSkinPng, skinCacheKey } from "../src/skins";
+import {
+  OFFICIAL_STEVE_URL,
+  fetchOfficialStevePng,
+  fetchSkinPng,
+  skinCacheKey,
+} from "../src/skins";
 
 const TINY_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -78,6 +83,23 @@ test("fetchSkinPng decodes Mojang session textures for Microsoft accounts", asyn
       name: "Notch",
       kind: "Microsoft",
     });
+    assert.ok(png && png.equals(FAKE_SKIN));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("fetchOfficialStevePng downloads valid PNG from Mojang CDN", async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    let requested = "";
+    globalThis.fetch = (async (url: string) => {
+      requested = url;
+      return new Response(FAKE_SKIN, { status: 200 });
+    }) as typeof fetch;
+
+    const png = await fetchOfficialStevePng();
+    assert.equal(requested, OFFICIAL_STEVE_URL);
     assert.ok(png && png.equals(FAKE_SKIN));
   } finally {
     globalThis.fetch = origFetch;

@@ -21,6 +21,9 @@ export type NativeImageFactory = {
   ): NativeImageCrop;
 };
 
+export const OFFICIAL_STEVE_URL =
+  "https://textures.minecraft.net/texture/1a4af718455d4aab528e7a61f86fa25e6a369d1768dcb13f7df319a713eb810b";
+
 const ALLOWED_SKIN_HOSTS = new Set([
   "ely.by",
   "www.ely.by",
@@ -180,6 +183,10 @@ async function fetchMojangSkinByName(name: string): Promise<Buffer | null> {
  * - Локальный → сначала Mojang по нику, затем Ely.by по нику
  * Если у игрока нет скина или нет сети, возвращает null (UI покажет оригинального Steve).
  */
+export async function fetchOfficialStevePng(): Promise<Buffer | null> {
+  return downloadSkinImage(OFFICIAL_STEVE_URL);
+}
+
 export async function fetchSkinPng(user: SkinUser): Promise<Buffer | null> {
   if (user.kind === "Ely.by") {
     return fetchElySkin(user.name);

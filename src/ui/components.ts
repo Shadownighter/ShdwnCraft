@@ -1,4 +1,5 @@
 import { icon, type IconName } from "./icons";
+import { store } from "./store";
 
 export function esc(x: unknown): string {
   return String(x ?? "")
@@ -72,7 +73,10 @@ export function AvatarHead(
   userOrName: { name: string; headUrl?: string } | string,
   size = 32,
 ): string {
-  const headUrl = typeof userOrName === "string" ? "" : userOrName?.headUrl || "";
+  const headUrl =
+    (typeof userOrName === "string" ? "" : userOrName?.headUrl) ||
+    store.state?.defaultSteveHeadUrl ||
+    "";
   const steveSvg = `<svg class="avatar-head" width="${size}" height="${size}" viewBox="0 0 8 8" shape-rendering="crispEdges" aria-hidden="true">
     <rect width="8" height="8" fill="#b88a68"/>
     <rect x="0" y="0" width="8" height="2" fill="#2f2116"/>

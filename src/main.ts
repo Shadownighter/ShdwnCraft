@@ -43,7 +43,12 @@ import {
 } from "./settings";
 import { analyzeCrash, sanitizeReport, type CrashReport } from "./diagnostics";
 import { DiscordPresence } from "./discord";
-import { extractSkinHeadPng, fetchSkinPng, skinCacheKey } from "./skins";
+import {
+  extractSkinHeadPng,
+  fetchOfficialStevePng,
+  fetchSkinPng,
+  skinCacheKey,
+} from "./skins";
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -369,6 +374,51 @@ function listScreenshots(filterPackId = "") {
   return out.sort((a, b) => b.mtime.localeCompare(a.mtime));
 }
 
+function defaultSteveUrls(): {
+  defaultSteveUrl?: string;
+  defaultSteveHeadUrl?: string;
+} {
+  const fullPath = join(skinsDir, "default-steve.png");
+  const headPath = join(skinsDir, "default-steve-head.png");
+  const out: { defaultSteveUrl?: string; defaultSteveHeadUrl?: string } = {};
+  try {
+    if (fs.existsSync(fullPath)) {
+      const m = Math.floor(fs.statSync(fullPath).mtimeMs);
+      out.defaultSteveUrl = `shd-local://skin/default-steve.png?v=${m}`;
+    }
+    if (fs.existsSync(headPath)) {
+      const m = Math.floor(fs.statSync(headPath).mtimeMs);
+      out.defaultSteveHeadUrl = `shd-local://skin/default-steve-head.png?v=${m}`;
+    }
+  } catch {
+    // ignore stat error
+  }
+  return out;
+}
+
+async function ensureDefaultSteveCached(force = false): Promise<boolean> {
+  fs.mkdirSync(skinsDir, { recursive: true });
+  const fullPath = join(skinsDir, "default-steve.png");
+  const headPath = join(skinsDir, "default-steve-head.png");
+  if (!force && fs.existsSync(fullPath) && fs.existsSync(headPath)) {
+    return false;
+  }
+  const png = await fetchOfficialStevePng();
+  if (!png) return false;
+  const headPng = extractSkinHeadPng(png, nativeImage);
+  const prev = fs.existsSync(fullPath) ? fs.readFileSync(fullPath) : null;
+  const changed = !prev || !prev.equals(png) || !fs.existsSync(headPath);
+  const tmpFull = fullPath + ".tmp";
+  fs.writeFileSync(tmpFull, png);
+  fs.renameSync(tmpFull, fullPath);
+  if (headPng) {
+    const tmpHead = headPath + ".tmp";
+    fs.writeFileSync(tmpHead, headPng);
+    fs.renameSync(tmpHead, headPath);
+  }
+  return changed;
+}
+
 function userSkinUrls(user: User): { skinUrl?: string; headUrl?: string } {
   const key = skinCacheKey(user);
   const fullPath = join(skinsDir, `${key}.png`);
@@ -431,9 +481,13 @@ async function refreshUserSkin(user: User, force = false): Promise<boolean> {
 }
 
 async function refreshAllSkins(force = false) {
-  if (!db?.users?.length) return;
   let anyChanged = false;
-  for (const u of [...db.users]) {
+  try {
+    if (await ensureDefaultSteveCached(force)) anyChanged = true;
+  } catch {
+    // ignore default steve fetch error
+  }
+  for (const u of [...(db?.users || [])]) {
     try {
       if (await refreshUserSkin(u, force)) anyChanged = true;
     } catch {
@@ -449,6 +503,7 @@ function snapshot() {
   const { vault, ...state } = db;
   return {
     ...state,
+    ...defaultSteveUrls(),
     users: db.users.map((u) => ({ ...u, ...userSkinUrls(u) })),
     version: app.getVersion(),
     releases: configured("SHD_RELEASES") || !!process.env.SHD_UPDATE_TEST_URL,
@@ -1605,6 +1660,11 @@ async function execute(cmd: string, a: any): Promise<any> {
     return "Скины профилей обновлены";
   }
 
+  if (cmd === "defaultSteve") {
+    await ensureDefaultSteveCached(false);
+    return defaultSteveUrls().defaultSteveUrl || "";
+  }
+
   if (cmd === "account" || cmd === "forget") {
     ensure(db.users.some((x) => x.id === a));
     if (cmd === "forget") {
@@ -2441,6 +2501,7 @@ else {
         ].includes(cmd);
         const allowDuringQueue = [
           "state",
+          "defaultSteve",
           "enqueue",
           "retryQueue",
           "clearQueue",
