@@ -1,13 +1,15 @@
-import { Button, Dropdown, esc, fmtBytes, fmtDate } from "../components";
+import { Button, esc, fmtBytes, fmtDate } from "../components";
+import { createCustomSelect } from "../select";
+import { packOption } from "../pack-icons";
 import { icon } from "../icons";
 import { store } from "../store";
 
 export function renderScreenshots(): string {
   const st = store.state;
-  const packOptions: Record<string, string> = {
-    "": "Все сборки",
-    ...Object.fromEntries(st.packs.map((p) => [p.id, `${p.icon} ${p.name}`])),
-  };
+  const packOptions = [
+    { value: "", label: "Все сборки" },
+    ...st.packs.map(pack => packOption(pack)),
+  ];
 
   const list = store.screenshotFilter
     ? store.screenshots.filter((s) => s.packId === store.screenshotFilter)
@@ -15,12 +17,12 @@ export function renderScreenshots(): string {
 
   const topBar = `<div class="split">
     <div class="row">
-      <div style="min-width:220px">${Dropdown(
+      <div style="min-width:220px">${createCustomSelect(
         "shot-filter",
+        "Фильтр по сборке",
         packOptions,
         store.screenshotFilter,
-        "",
-        "Фильтр по сборке",
+        { showLabel: false },
       )}</div>
       <span class="tag">Найдено: ${list.length}</span>
     </div>

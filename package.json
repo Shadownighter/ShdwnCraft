@@ -1,6 +1,6 @@
 {
   "name": "shdwncraft",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0",
   "description": "Персональный лаунчер Minecraft Java Edition",
   "main": "out/main.cjs",
   "scripts": {
@@ -8,20 +8,25 @@
     "build": "tsc --noEmit && vite build --base=./ && esbuild src/main.ts src/preload.ts --bundle --platform=node --packages=external --outdir=out --out-extension:.js=.cjs --format=cjs",
     "start": "npm run build && electron .",
     "win": "npm run build && electron-builder --win --x64 --dir --publish never && node setup.cjs",
-    "smoke": "node tests/smoke.cjs"
+    "smoke": "node tests/smoke.cjs",
+    "security:check": "npm audit --audit-level=moderate && npm outdated"
   },
   "keywords": [],
   "author": "Shadownighter",
   "license": "UNLICENSED",
   "dependencies": {
-    "electron-updater": "6.8.11"
+    "electron-updater": "6.8.12"
   },
   "devDependencies": {
+    "@types/jsdom": "^30.0.0",
     "@types/node": "22.20.8",
+    "dompurify": "^3.5.1",
     "electron": "45.7.0",
-    "electron-builder": "26.18.0",
+    "electron-builder": "26.18.1",
     "esbuild": "0.28.2",
+    "jsdom": "^31.3.0",
     "lucide": "1.91.0",
+    "marked": "^18.4.1",
     "playwright": "1.66.0",
     "prettier": "3.10.2",
     "skinview3d": "3.4.2",
@@ -33,14 +38,31 @@
   "private": true,
   "build": {
     "appId": "app.shdwncraft.desktop",
+    "asar": true,
+    "compression": "maximum",
+    "electronLanguages": ["ru", "en-US"],
     "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "release"
     },
     "files": [
-      "dist/**",
-      "out/**",
-      "package.json"
+      "dist/index.html",
+      "dist/assets/**",
+      "dist/mark.png",
+      "dist/tray.png",
+      "dist/hero.jpg",
+      "dist/art.webp",
+      "out/main.cjs",
+      "out/preload.cjs",
+      "package.json",
+      "!**/*.map",
+      "!src/**",
+      "!tests/**",
+      "!_tmp/**",
+      "!.env*",
+      "!**/.env*",
+      "!*.md",
+      "!tsconfig.json"
     ],
     "extraResources": [
       {
@@ -55,7 +77,14 @@
         "to": "runtime",
         "filter": [
           "**/*",
-          "!**/__pycache__/**"
+          "!**/__pycache__/**",
+          "!**/*.pyc",
+          "!**/*.pyo",
+          "!**/*.map",
+          "!**/.env*",
+          "!**/tests/**",
+          "!pythonw.exe",
+          "!python.cat"
         ]
       },
       {
@@ -75,8 +104,11 @@
       "allowToChangeInstallationDirectory": true,
       "deleteAppDataOnUninstall": false,
       "differentialPackage": false,
-      "useZip": true
+      "useZip": false
     },
     "publish": null
+  },
+  "overrides": {
+    "semver@7": "7.8.6"
   }
 }

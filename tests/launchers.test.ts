@@ -4,7 +4,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import { join } from "node:path";
 import {
+  describeSharedFolders,
   detectExternalLaunchersFromPaths,
+  scanExternal,
   importExternalInstance,
 } from "../src/launchers";
 
@@ -71,6 +73,73 @@ test("Поиск и перенос сборок из Prism, CurseForge и .minec
     assert.equal(fs.readFileSync(join(target, "options.txt"), "utf8"), "fov:90");
     assert.equal(fs.readFileSync(join(target, "servers.dat"), "utf8"), "srv");
     assert(fs.existsSync(join(target, "mods", "create.jar")));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Общая папка Legacy даёт одну запись и переносит только выбранные файлы", async () => {
+  const root = fs.mkdtempSync(join(os.tmpdir(), "shd-shared-"));
+  try {
+    const game = join(root, ".minecraft");
+    const files = {
+      "mods/sample-forge-1.19.2.jar": "mod",
+      "config/sample.toml": "setting",
+      "saves/Shared World/level.dat": "world",
+      "saves/Shared World/session.lock": "lock",
+      "resourcepacks/texture.zip": "texture",
+      "shaderpacks/effects.zip": "shaders",
+      "screenshots/shot.png": "screenshot",
+      "options.txt": "controls",
+      "servers.dat": "servers",
+      "assets/indexes/13.json": "cache",
+      "libraries/test/library.jar": "library",
+      "versions/1.19.2/1.19.2.json": "{}",
+      "versions/1.20.1/1.20.1.json": "{}",
+      "versions/1.21.4/1.21.4.json": "{}",
+      "launcher_profiles.json": JSON.stringify({
+        selectedProfile: "vanilla",
+        profiles: { vanilla: { lastVersionId: "1.20.1" } },
+      }),
+    };
+    for (const [relative, content] of Object.entries(files)) {
+      const file = join(game, relative);
+      fs.mkdirSync(join(file, ".."), { recursive: true });
+      fs.writeFileSync(file, content);
+    }
+
+    const found = scanExternal(game, "Legacy Launcher");
+    assert.equal(found.length, 1);
+    assert.equal(found[0].mc, "1.20.1");
+    await describeSharedFolders(found, async (path) => {
+      assert.equal(path, game);
+      return { mc: "1.19.2", loader: "forge", build: "" };
+    });
+    const [shared] = found;
+    assert(shared.isSharedRoot);
+    assert.equal(shared.mc, "1.19.2");
+    assert.equal(shared.loader, "forge");
+    assert.deepEqual(new Set(shared.availableVersions.map(version => version.mc)), new Set(["1.19.2", "1.20.1", "1.21.4"]));
+    assert.equal(shared.modsCount, 1);
+    assert.equal(shared.modsBytes, Buffer.byteLength("modsetting"));
+    assert.equal(shared.worldsCount, 1);
+    assert.equal(shared.worldsBytes, Buffer.byteLength("world"));
+    assert.equal(shared.packsCount, 2);
+    assert.equal(shared.packsBytes, Buffer.byteLength("textureshadersscreenshot"));
+
+    const target = join(root, "Imported");
+    const progress: { text: string; percent: number }[] = [];
+    await importExternalInstance(game, target, {
+      copyMods: true, copyWorlds: true, copyPacks: false, copySettings: false,
+    }, update => progress.push(update));
+    assert.deepEqual(fs.readdirSync(target).sort(), ["config", "mods", "saves"]);
+    assert.deepEqual(fs.readdirSync(join(target, "saves", "Shared World")), ["level.dat"]);
+    assert.equal(fs.readFileSync(join(target, "mods", "sample-forge-1.19.2.jar"), "utf8"), "mod");
+    for (const [relative, content] of Object.entries(files)) {
+      assert.equal(fs.readFileSync(join(game, relative), "utf8"), content);
+    }
+    assert(progress.some(update => update.text === "Копируем миры…"));
+    assert(progress.every((update, i) => i === 0 || update.percent >= progress[i - 1].percent));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

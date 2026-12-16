@@ -103,6 +103,8 @@ export function syncTabPills(rootEl: HTMLElement): void {
 
 const glowCache = new Map<string, string>();
 let glowSeq = 0;
+let lastGlowSource = "";
+let lastFallback = "";
 
 /**
  * Извлекает наиболее выраженный акцентный цвет изображения через offscreen canvas (24×24).
@@ -165,6 +167,7 @@ export async function extractDominantColor(imageUrl: string): Promise<string | n
         const g = Math.min(255, Math.round(bestG * Math.min(boost, 1.45)));
         const b = Math.min(255, Math.round(bestB * Math.min(boost, 1.45)));
         const hex = `#${[r, g, b].map((x) => x.toString(16).padStart(2, "0")).join("")}`;
+        if (glowCache.size >= 64) glowCache.delete(glowCache.keys().next().value!);
         glowCache.set(imageUrl, hex);
         resolve(hex);
       } catch {
@@ -184,8 +187,12 @@ export function applyAdaptiveGlow(
   fallbackHex: string,
   enabled: boolean,
 ): void {
-  const seq = ++glowSeq;
   const root = document.documentElement;
+  const source = enabled && imageUrl && imageUrl !== "./hero.jpg" ? imageUrl : "";
+  if (source === lastGlowSource && lastFallback === fallbackHex) return;
+  lastGlowSource = source;
+  lastFallback = fallbackHex;
+  const seq = ++glowSeq;
   const notifyTray = (hex: string) => {
     try {
       (window as any).shd?.setTrayGlow?.(hex);
@@ -193,15 +200,15 @@ export function applyAdaptiveGlow(
       // ignore tray ipc unavailable
     }
   };
-  if (!enabled || !imageUrl || imageUrl === "./hero.jpg" || document.body.classList.contains("low-spec")) {
-    root.style.setProperty("--glow-a", fallbackHex);
+  if (!source) {
+    root.style.removeProperty("--glow-a");
     notifyTray(fallbackHex);
     return;
   }
-  void extractDominantColor(imageUrl).then((hex) => {
+  void extractDominantColor(source).then((hex) => {
     if (seq !== glowSeq) return;
-    const finalHex = hex || fallbackHex;
-    root.style.setProperty("--glow-a", finalHex);
-    notifyTray(finalHex);
+    if (hex) root.style.setProperty("--glow-a", hex);
+    else root.style.removeProperty("--glow-a");
+    notifyTray(hex || fallbackHex);
   });
 }

@@ -6,7 +6,7 @@ export const ru = {
     House: "Главная",
     Boxes: "Мои сборки",
     Compass: "Каталог",
-    Shirt: "Скины",
+    Shirt: "Редактор скинов",
     Users: "Аккаунты",
     Settings: "Настройки",
   },

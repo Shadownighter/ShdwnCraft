@@ -42,7 +42,7 @@ export const ROUTES: RouteDef[] = [
   },
   {
     id: "Shirt",
-    label: "Скины",
+    label: "Редактор скинов",
     icon: "Shirt",
     shortcut: "Alt+4",
     description: "Локальный 2D/3D-редактор скинов 64×64",

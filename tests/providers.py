@@ -1,4 +1,4 @@
-import sys, unittest, tempfile, json, hashlib
+import sys, unittest, tempfile, json, hashlib, io, zipfile
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
@@ -7,6 +7,64 @@ import engine, catalog
 
 
 class Integrations(unittest.TestCase):
+    def test_archive_and_folder_infer_forge_from_jar(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            jar = io.BytesIO()
+            with zipfile.ZipFile(jar, "w") as mod:
+                mod.writestr("META-INF/mods.toml", """
+[[mods]]
+modId = "sample"
+[[dependencies.sample]]
+modId = "minecraft"
+versionRange = "[1.19.2,1.20)"
+""")
+            archive = root / "Pack.zip"
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("Pack/mods/sample.jar", jar.getvalue())
+                bundle.writestr("Pack/mods/fabric-mc1.20.1.jar", b"filename fallback")
+                bundle.writestr("Pack/mods/other-forge-1.19.2.jar", b"filename fallback")
+            folder = root / "imported"
+            folder.mkdir()
+            for profile in (catalog.inspect_archive(archive), catalog.unpack(archive, folder),
+                            catalog.infer_mod_profile(catalog.folder_mod_samples(folder))):
+                self.assertEqual((profile["mc"], profile["loader"]), ("1.19.2", "forge"))
+
+    def test_compatible_vanilla_mod_search_skips_providers(self):
+        with patch.object(catalog, "api") as api:
+            for source in ("mr", "cf"):
+                query = dict(type="mod", source=source, query="", compatibleOnly=True,
+                             pack=dict(mc="1.19.2", loader="vanilla"))
+                self.assertEqual(catalog.search(query), [])
+            api.assert_not_called()
+
+    def test_project_details(self):
+        pack = dict(id="old", dir="novyy", mc="1.21", loader="fabric")
+        body = "https://youtu.be/01234567890 https://youtube.com/embed/01234567890 https://youtube.com/watch?v=abcdefghijk"
+        with tempfile.TemporaryDirectory() as root:
+            for source, data in [
+                ("mr", [dict(body=body), [dict(id="xyz", game_versions=["1.21"], loaders=["fabric"], files=[dict(filename="a.jar")])]]),
+                ("cf", [dict(links={}), body, [dict(id=123, gameVersions=["1.21","Fabric"], fileName="a.jar", downloadUrl="https://example.com")]])
+            ]:
+                with patch.object(catalog,"api",side_effect=data):
+                    result = catalog.process(dict(root=root, cmd="projectDetails", source=source, type="mod", key="123", pack=pack))
+                    self.assertEqual(len(result["videos"]),2)
+                    self.assertTrue(result["versions"][0]["compatible"])
+                    self.assertEqual(result["versions"][0]["fileName"],"a.jar")
+
+    def test_batch_reuses_installed_project(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)/"instances"/"mir"
+            folder.mkdir(parents=True)
+            (folder/"a.jar").write_bytes(b"a")
+            catalog.save(folder,{"a.jar":{"mr":"lib"}})
+            request = dict(root=root,cmd="install",pack=dict(id="old",dir="mir"),source="mr",key="lib",type="mod",batch=True)
+            with patch.object(catalog,"install_content") as install:
+                self.assertEqual(catalog.process(request),"Уже установлено")
+                install.assert_not_called()
+                catalog.process(dict(request,key="other",versionId="chosen"))
+                self.assertEqual(install.call_args.args[1],{"mr":"other","version":"chosen"})
+
     def test_microsoft_flow_with_fixture(self):
         # No network and no real user data. Only verify provider interfaces.
         with patch.dict(engine.os.environ, {"SHD_MSA_ID": "test-id"}), patch.object(
@@ -301,6 +359,242 @@ class Integrations(unittest.TestCase):
             self.assertTrue((mods / "create.jar").exists())
             self.assertTrue((mods / "missing-lib.jar").exists())
             self.assertEqual(gf.call_count, 2)
+
+
+    def test_validate_mod_files(self):
+        import zipfile
+
+        def make_jar(path: Path, entries: dict[str, str]):
+            with zipfile.ZipFile(path, "w") as z:
+                for k, v in entries.items():
+                    z.writestr(k, v)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            fab = t / "fab-1.20.1.jar"
+            make_jar(
+                fab,
+                {
+                    "fabric.mod.json": json.dumps(
+                        {
+                            "schemaVersion": 1,
+                            "id": "examplefab",
+                            "version": "1.0.0",
+                            "depends": {"minecraft": "~1.20.1"},
+                        }
+                    )
+                },
+            )
+            fab_range = t / "fab-range.jar"
+            make_jar(
+                fab_range,
+                {
+                    "fabric.mod.json": json.dumps(
+                        {
+                            "schemaVersion": 1,
+                            "id": "fabrange",
+                            "version": "1.2.0",
+                            "depends": {"minecraft": ">=1.20.1 <1.21"},
+                        }
+                    )
+                },
+            )
+            fab_116x = t / "fab-116x.jar"
+            make_jar(
+                fab_116x,
+                {
+                    "fabric.mod.json": json.dumps(
+                        {
+                            "schemaVersion": 1,
+                            "id": "fab116",
+                            "version": "1.0.0",
+                            "depends": {"minecraft": "1.16.x"},
+                        }
+                    )
+                },
+            )
+            forge_116 = t / "forge-1.16.5.jar"
+            make_jar(
+                forge_116,
+                {
+                    "META-INF/mods.toml": (
+                        'modLoader="javafml"\n'
+                        '[[mods]]\nmodId="exforge"\nversion="1.0.0"\n'
+                        '[[dependencies.exforge]]\nmodId="minecraft"\nversionRange="[1.16.5,1.17)"\n'
+                    )
+                },
+            )
+            neo_1211 = t / "neo-1.21.1.jar"
+            make_jar(
+                neo_1211,
+                {
+                    "META-INF/neoforge.mods.toml": (
+                        'modLoader="javafml"\n'
+                        '[[mods]]\nmodId="exneo"\nversion="1.0.0"\n'
+                        '[[dependencies.exneo]]\nmodId="minecraft"\nversionRange="[1.21.1]"\n'
+                    )
+                },
+            )
+            legacy_112 = t / "legacy-1.12.2.jar"
+            make_jar(
+                legacy_112,
+                {
+                    "mcmod.info": json.dumps(
+                        [{"modid": "exold", "name": "ExOld", "version": "1.0", "mcversion": "1.12.2"}]
+                    )
+                },
+            )
+            plain_jar = t / "not-a-mod.jar"
+            make_jar(plain_jar, {"META-INF/MANIFEST.MF": "Manifest-Version: 1.0\n"})
+            broken_jar = t / "broken.jar"
+            broken_jar.write_bytes(b"not-a-zip")
+
+            # Vanilla rejects everything
+            r_van = catalog.validate_mod_files([str(fab)], {"loader": "vanilla", "mc": "1.20.1"})
+            self.assertFalse(r_van[0]["ok"])
+            self.assertIn("Vanilla", r_van[0]["reason"])
+
+            # Fabric mod accepted on Fabric & Quilt, rejected on Forge
+            self.assertTrue(catalog.validate_mod_files([str(fab)], {"loader": "fabric", "mc": "1.20.1"})[0]["ok"])
+            self.assertTrue(catalog.validate_mod_files([str(fab)], {"loader": "quilt", "mc": "1.20.1"})[0]["ok"])
+            r_fab_on_forge = catalog.validate_mod_files([str(fab)], {"loader": "forge", "mc": "1.20.1"})
+            self.assertFalse(r_fab_on_forge[0]["ok"])
+            self.assertIn("Fabric", r_fab_on_forge[0]["reason"])
+            self.assertIn("Forge", r_fab_on_forge[0]["reason"])
+
+            # SemVer ranges
+            self.assertTrue(catalog.validate_mod_files([str(fab_range)], {"loader": "fabric", "mc": "1.20.4"})[0]["ok"])
+            self.assertFalse(catalog.validate_mod_files([str(fab_range)], {"loader": "fabric", "mc": "1.21"})[0]["ok"])
+            self.assertTrue(catalog.validate_mod_files([str(fab_116x)], {"loader": "fabric", "mc": "1.16.5"})[0]["ok"])
+            self.assertFalse(catalog.validate_mod_files([str(fab_116x)], {"loader": "fabric", "mc": "1.17.1"})[0]["ok"])
+
+            # Forge Maven range
+            self.assertTrue(catalog.validate_mod_files([str(forge_116)], {"loader": "forge", "mc": "1.16.5"})[0]["ok"])
+            self.assertFalse(catalog.validate_mod_files([str(forge_116)], {"loader": "forge", "mc": "1.20.1"})[0]["ok"])
+            self.assertFalse(catalog.validate_mod_files([str(forge_116)], {"loader": "fabric", "mc": "1.16.5"})[0]["ok"])
+
+            # NeoForge
+            self.assertTrue(catalog.validate_mod_files([str(neo_1211)], {"loader": "neoforge", "mc": "1.21.1"})[0]["ok"])
+            self.assertFalse(catalog.validate_mod_files([str(neo_1211)], {"loader": "neoforge", "mc": "1.21.4"})[0]["ok"])
+
+            # Legacy Forge mcmod.info
+            self.assertTrue(catalog.validate_mod_files([str(legacy_112)], {"loader": "forge", "mc": "1.12.2"})[0]["ok"])
+            self.assertFalse(catalog.validate_mod_files([str(legacy_112)], {"loader": "forge", "mc": "1.20.1"})[0]["ok"])
+
+            # Broken / non-mod jar
+            for bad in (plain_jar, broken_jar):
+                rb = catalog.validate_mod_files([str(bad)], {"loader": "fabric", "mc": "1.20.1"})
+                self.assertFalse(rb[0]["ok"])
+                self.assertIn("не является модом", rb[0]["reason"])
+
+            # Mixed batch
+            rmix = catalog.validate_mod_files([str(fab), str(forge_116)], {"loader": "fabric", "mc": "1.20.1"})
+            self.assertEqual([x["ok"] for x in rmix], [True, False])
+
+    def test_microsoft_device_code_and_errors(self):
+        class FakeResp:
+            def __init__(self, ok, data, status_code=200):
+                self.ok = ok
+                self.status_code = status_code
+                self._data = data
+                self.content = b"{}"
+
+            def json(self):
+                return self._data
+
+        # 0. Default Client ID and env override
+        self.assertEqual(engine.SHDWNCRAFT_MS_CLIENT_ID, "2a1a56a8-3597-4ef9-9107-c286f3def4c9")
+        with patch.dict(engine.os.environ, {"SHDWNCRAFT_MS_CLIENT_ID": "override-id"}):
+            self.assertEqual(engine.ms_client_id(), "override-id")
+
+        # 1. Successful device code flow (pending -> ok)
+        post_seq = [
+            FakeResp(
+                True,
+                {
+                    "device_code": "dc-1",
+                    "user_code": "ABCD-1234",
+                    "verification_uri": "https://www.microsoft.com/link",
+                    "expires_in": 600,
+                    "interval": 1,
+                },
+            ),
+            FakeResp(False, {"error": "authorization_pending"}, status_code=400),
+            FakeResp(True, {"access_token": "msa-tok", "refresh_token": "msa-ref"}),
+        ]
+        with patch.dict(engine.os.environ, {"SHDWNCRAFT_MS_CLIENT_ID": engine.SHDWNCRAFT_MS_CLIENT_ID}), patch.object(
+            engine.requests, "post", side_effect=post_seq
+        ), patch.object(engine.time, "sleep"), patch.object(engine, "event") as ev, patch.object(
+            engine, "progress"
+        ), patch.object(
+            engine.msa, "authenticate_with_xbl", return_value={"Token": "xbl-tok"}
+        ), patch.object(
+            engine.msa,
+            "authenticate_with_xsts",
+            return_value={"Token": "xsts-tok", "DisplayClaims": {"xui": [{"uhs": "u1", "xid": "x1"}]}},
+        ), patch.object(
+            engine.msa, "authenticate_with_minecraft", return_value={"access_token": "mc-tok"}
+        ), patch.object(
+            engine.msa, "get_profile", return_value={"id": "uuid1", "name": "PlayerOne"}
+        ):
+            res = engine.oauth("Microsoft")
+            self.assertEqual(res["name"], "PlayerOne")
+            self.assertEqual(res["refresh"], "msa-ref")
+            ev.assert_called_once()
+            self.assertEqual(ev.call_args.kwargs["deviceAuth"]["code"], "ABCD-1234")
+
+        # 2. XSTS child account error (2148916238) and missing Xbox (2148916233)
+        for xerr, expected in (
+            (2148916238, "Детский аккаунт Xbox"),
+            (2148916233, "нет профиля Xbox"),
+        ):
+            with patch.dict(engine.os.environ, {"SHD_MSA_ID": "test-id"}), patch.object(
+                engine.requests,
+                "post",
+                return_value=FakeResp(True, {"access_token": "tok", "refresh_token": "ref"}),
+            ), patch.object(engine.msa, "authenticate_with_xbl", return_value={"Token": "xbl"}), patch.object(
+                engine.msa, "authenticate_with_xsts", return_value={"XErr": xerr}
+            ):
+                with self.assertRaises(engine.Problem) as ctx:
+                    engine.oauth("Microsoft", "old-ref")
+                self.assertIn(expected, str(ctx.exception))
+
+        # 3. Mojang 401/403 (unapproved Azure Client ID)
+        for status in (401, 403):
+            with patch.object(
+                engine.requests,
+                "post",
+                return_value=FakeResp(False, {"error": "FORBIDDEN"}, status_code=status),
+            ):
+                with self.assertRaises(engine.Problem) as ctx:
+                    engine._login_minecraft_xbox("u1", "xsts")
+                self.assertIn("ещё не одобрен Mojang", str(ctx.exception))
+
+        # 4. Missing Minecraft Java Edition license
+        with patch.dict(engine.os.environ, {"SHD_MSA_ID": "test-id"}), patch.object(
+            engine.requests,
+            "post",
+            return_value=FakeResp(True, {"access_token": "tok", "refresh_token": "ref"}),
+        ), patch.object(engine.msa, "authenticate_with_xbl", return_value={"Token": "xbl"}), patch.object(
+            engine.msa,
+            "authenticate_with_xsts",
+            return_value={"Token": "xsts", "DisplayClaims": {"xui": [{"uhs": "u1", "xid": "x1"}]}},
+        ), patch.object(
+            engine.msa, "authenticate_with_minecraft", return_value={"access_token": "mc"}
+        ), patch.object(
+            engine.msa, "get_profile", return_value={"error": "NOT_FOUND"}
+        ):
+            with self.assertRaises(engine.Problem) as ctx:
+                engine.oauth("Microsoft", "old-ref")
+            self.assertIn("не куплена лицензия", str(ctx.exception))
+
+        # 5. Network error
+        with patch.dict(engine.os.environ, {"SHD_MSA_ID": "test-id"}), patch.object(
+            engine.requests, "post", side_effect=engine.requests.ConnectionError("offline")
+        ):
+            with self.assertRaises(engine.Problem) as ctx:
+                engine.oauth("Microsoft")
+            self.assertIn("Ошибка сети", str(ctx.exception))
 
 
 if __name__ == "__main__":

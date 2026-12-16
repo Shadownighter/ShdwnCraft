@@ -105,6 +105,7 @@ export type AppState = Omit<State, "packs" | "users"> & {
   cf: boolean;
   releases: boolean;
   discordConfigured?: boolean;
+  dataDir:string;
   recentScreenshots?: ScreenshotEntry[];
   playing: boolean;
   playingPackId?: string;
@@ -133,6 +134,8 @@ export const loaderLabel = (x: string) =>
 export const api = (window as any).shd;
 
 export const store = {
+  batchTarget:'',
+  catalogSelected: new Map<string,any>(),
   state: null as unknown as AppState,
   page: "House" as RouteId,
   packView: "grid" as "grid" | "detail",
@@ -172,6 +175,7 @@ export const store = {
   cmdOpen: false,
   heroBgUrl: "./hero.jpg",
   heroPrevBgUrl: "",
+  launchingPackId: "",
   lastProgress: { text: "" } as ProgressPayload,
   queue: [] as QueueItem[],
   filter: {

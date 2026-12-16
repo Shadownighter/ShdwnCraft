@@ -6,6 +6,22 @@ import engine, catalog
 
 
 class Test(unittest.TestCase):
+    def test_detached_session_defaults(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            folder = root / "Новая сборка"
+            folder.mkdir()
+            (folder / "options.txt").write_bytes(b"before")
+            class Session:
+                def wait(self):
+                    (folder / "options.txt").write_bytes(b"after")
+                    (folder / "servers.dat").write_bytes(b"")
+            engine.capture_after_exit(Session(), root, folder)
+            defaults = root / "shared" / "player-defaults"
+            self.assertEqual((defaults / "options.txt").read_bytes(), b"after")
+            self.assertFalse((defaults / "servers.dat").exists())
+
+
     def test_names(self):
         for n in [
             "../a",

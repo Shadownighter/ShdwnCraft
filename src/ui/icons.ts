@@ -74,6 +74,8 @@ import {
   Flame,
   Puzzle,
   Sparkle,
+  LayoutGrid,
+  Crown,
 } from "lucide";
 
 export const icons = {
@@ -151,6 +153,8 @@ export const icons = {
   Flame,
   Puzzle,
   Sparkle,
+  LayoutGrid,
+  Crown,
 };
 
 export type IconName = keyof typeof icons;

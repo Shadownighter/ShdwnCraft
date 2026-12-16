@@ -8,6 +8,9 @@ import {
 } from "../components";
 import { icon } from "../icons";
 import { store } from "../store";
+import { ramLimit } from "../../settings";
+import type { UpdateState } from "../../main";
+import { versionFilterKeys, versionFilterLabels } from "../../minecraft-versions";
 
 const THEME_CARDS: {
   id: "night" | "obsidian" | "graphite" | "charcoal";
@@ -33,10 +36,40 @@ const ACCENT_SWATCHES = [
 
 const RAM_PRESETS = [0, 4096, 6144, 8192];
 
-export function renderSettings(): string {
+export function renderUpdatePanel(update: UpdateState): string {
+  const downloading = update.status === "downloading";
+  const checking = update.status === "checking";
+  const percent = Math.round(update.percent || 0);
+  const checked = update.checkedAt ? new Date(update.checkedAt).toLocaleString("ru-RU", {
+    dateStyle: "short", timeStyle: "short",
+  }) : "";
+  const action = update.status === "available"
+    ? Button({ cmd: "updateDownload", label: "Скачать обновление", ico: "Download", variant: "primary" })
+    : update.status === "downloaded"
+      ? Button({ cmd: "updateInstall", label: "Перезапустить и обновить", ico: "RefreshCw", variant: "primary" })
+      : downloading ? "" : Button({
+        cmd: "updateCheck", label: checking ? "Проверяем…" : "Проверить обновления",
+        ico: "RefreshCw", disabled: checking || update.status === "not-configured",
+        extraClass: checking ? "update-checking" : "",
+      });
+  const warn = update.status === "error" || update.status === "offline";
+  return `<div class="split">
+    <div class="stack update-summary">
+      <strong data-update-message class="${warn ? "danger" : ""}" role="status">${esc(downloading ? `Загрузка обновления… ${percent}%` : update.message)}</strong>
+      ${checked && !downloading ? `<small>Последняя проверка · ${esc(checked)}</small>` : ""}
+    </div>
+    ${action}
+  </div>
+  ${downloading ? `<div class="bar ${percent ? "" : "indeterminate"}" role="progressbar" aria-label="Загрузка обновления" ${percent ? `aria-valuenow="${percent}"` : ""}>
+    <span style="width:${percent}%"></span>
+  </div>` : ""}
+  ${update.releaseNotes && (update.status === "available" || update.status === "downloaded")
+    ? `<div class="update-notes"><small>Что нового</small><p>${esc(update.releaseNotes)}</p></div>` : ""}`;
+}
+
+export function renderSettings(update: UpdateState): string {
   const st = store.state;
-  const uSt = st.updateState;
-  const maxRam = Math.max(2048, Math.min(32768, Math.floor((st.mb - 1024) / 512) * 512));
+  const maxRam = ramLimit(st.mb);
   const curRam = st.defaultRam || 0;
   const isCustomRam =
     store.customRamOpen || (curRam > 0 && !RAM_PRESETS.includes(curRam));
@@ -147,12 +180,12 @@ export function renderSettings(): string {
             { id: "6144", label: "6 ГБ" },
             { id: "8192", label: "8 ГБ" },
             { id: "custom", label: "Свой" },
-          ],
+          ].filter(option => option.id === "custom" || Number(option.id) <= maxRam),
           ramPresetId,
           "setRamPreset",
         )}
         <div class="ram-custom-box" ${isCustomRam ? "" : "hidden"}>
-          <input id="set-ram" type="range" class="ram-range auto-setting" min="0" max="${maxRam}" step="512" value="${curRam}">
+          <input id="set-ram" type="range" class="ram-range auto-setting" min="1024" max="${maxRam}" step="512" value="${curRam || 1024}">
           <div class="split">
             <small>Минимум 1024 МБ</small>
             <small>Всего на компьютере: ${st.mb} МБ</small>
@@ -190,6 +223,12 @@ export function renderSettings(): string {
         ${Button({ cmd: "setHighPerfGpu", label: "Использовать мощную видеокарту", ico: "Zap" })}
       </div>
 
+      <div class="stack">
+       <strong>Папка с игрой и сборками</strong><small style="overflow-wrap:anywhere">${esc(st.dataDir)}</small>
+       <div class="row">${Button({cmd:"pickDataDir",label:"Выбрать папку…"})}${Button({cmd:"resetDataDir",label:"По умолчанию"})}</div>
+       ${Switch("rememberPlayerDefaults","Запоминать мои настройки игры и серверы",st.rememberPlayerDefaults!==false,"Для новых сборок","player-switch")}
+       <div>${Button({cmd:"capturePlayerDefaults",label:"Взять из текущей сборки"})}</div>
+      </div>
       <div class="stack" style="gap:6px">
         <div class="split">
           <small>Программа Java для запуска</small>
@@ -287,32 +326,12 @@ export function renderSettings(): string {
             <small>Создатель: Shadownighter · Windows x64</small>
           </div>
         </div>
-        <div class="row" style="gap:6px">
-          ${
-            uSt.status === "available"
-              ? Button({ cmd: "updateDownload", label: "Скачать", ico: "Download", variant: "primary" })
-              : uSt.status === "downloaded"
-                ? Button({ cmd: "updateInstall", label: "Установить", ico: "Check", variant: "primary" })
-                : Button({ cmd: "updateCheck", label: "Проверить обновления", ico: "RefreshCw" })
-          }
-        </div>
       </div>
-
-      <div class="row">
-        <span class="tag ${uSt.status === "available" || uSt.status === "downloaded" ? "is-ok" : uSt.status === "error" || uSt.status === "offline" ? "is-warn" : ""}">${esc(uSt.message)}</span>
-      </div>
+      <section id="launcher-updates" class="stack" aria-label="Обновления">${renderUpdatePanel(update)}</section>
 
       <div class="card-foot-bar">
         <small>Проверка сбоев и сброс оформления</small>
-        <div class="menu-anchor">
-          ${Button({ cmd: "toggleSettingsMenu", ico: "MoreHorizontal", variant: "icon", title: "Дополнительные инструменты" })}
-          <div id="settings-more-menu" class="menu-drop" hidden>
-            <button type="button" data-cmd="exportDiagnostics" class="ctx-item">${icon("FileText", 15)}<span>Сохранить отчёт о проблеме</span></button>
-            ${st.lastCrash ? `<button type="button" data-cmd="showLastCrash" class="ctx-item">${icon("AlertTriangle", 15)}<span>Последний сбой игры</span></button>` : ""}
-            <div class="ctx-sep"></div>
-            <button type="button" data-cmd="reset" class="ctx-item">${icon("RotateCcw", 15)}<span>Сбросить тему</span></button>
-          </div>
-        </div>
+        ${Button({ cmd: "toggleSettingsMenu", ico: "MoreHorizontal", variant: "icon", attrs: 'aria-haspopup="true" aria-controls="ctx-menu" aria-expanded="false"', title: "Дополнительные инструменты" })}
       </div>
     </div>
   `,
@@ -320,8 +339,16 @@ export function renderSettings(): string {
     'style="--i:3"',
   );
 
+  const versionsCard = Card(`<div class="stack">
+    <h3>Список версий Minecraft</h3>
+    <div class="version-settings-grid">
+      ${versionFilterKeys.map(key =>
+        Switch("set-" + key, versionFilterLabels[key], st[key], "", "auto-setting")).join("")}
+    </div>
+  </div>`);
+
   return `<div class="settings-grid">
     <div class="settings-col">${appearanceCard}${aboutCard}</div>
-    <div class="settings-col">${perfCard}${trayCard}</div>
+    <div class="settings-col">${perfCard}${versionsCard}${trayCard}</div>
   </div>`;
 }

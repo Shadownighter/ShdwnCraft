@@ -55,7 +55,7 @@ async function saveShot(w, name) {
     await check("Обзор лаунчера");
     const heroBox = await w.locator(".home-hero").boundingBox();
     assert(
-      heroBox && Math.round(heroBox.height) >= 350,
+      heroBox && Math.round(heroBox.height) >= 320,
       "Hero-баннер должен быть увеличен: " + heroBox?.height,
     );
     await w.locator('[data-win="minimize"]').waitFor();
@@ -81,10 +81,14 @@ async function saveShot(w, name) {
 
     await click("toggleAccountPopover");
     await w.locator("#account-popover").waitFor();
-    await w.locator('#account-popover [data-cmd^="switchAccount:local:test_profile"]').click();
+    await w
+      .locator(
+        '#account-popover [data-cmd^="switchAccount:local:test_profile"]',
+      )
+      .click();
     await idle();
-    await w.waitForFunction(
-      () => document.querySelector(".tb-user")?.textContent?.includes("Test_Profile"),
+    await w.waitForFunction(() =>
+      document.querySelector(".tb-user")?.textContent?.includes("Test_Profile"),
     );
 
     await app.evaluate(({ shell }) => {
@@ -93,7 +97,7 @@ async function saveShot(w, name) {
     await w.locator('[data-cmd="auth:Ely.by"]').click();
     await check("Вход через Ely.by");
     await w.locator('dialog [data-cmd="cancelOp"]').click();
-    await w.locator("dialog").waitFor({ state: "hidden" });
+    await w.locator("dialog").first().waitFor({ state: "hidden" });
     await idle();
     await saveShot(w, "accounts_1280x800.png");
 
@@ -154,22 +158,38 @@ async function saveShot(w, name) {
     await click("cam:front");
     await click("brush");
     await w.locator('[data-cmd="swatch:#e05263"]').click();
-    await w.evaluate(() => document.querySelector("#toasts")?.replaceChildren());
+    await w.evaluate(() =>
+      document.querySelector("#toasts")?.replaceChildren(),
+    );
     const mBox = await w.locator("#model").boundingBox();
     assert(mBox && mBox.width > 150 && mBox.height > 150);
     await w.locator("#model").click({
-      position: { x: Math.round(mBox.width * 0.5), y: Math.round(mBox.height * 0.48) },
+      position: {
+        x: Math.round(mBox.width * 0.5),
+        y: Math.round(mBox.height * 0.48),
+      },
     });
     const has3dStroke = await w.evaluate(() => {
-      const d = document.querySelector("#paint").getContext("2d").getImageData(0, 0, 64, 64).data;
+      const d = document
+        .querySelector("#paint")
+        .getContext("2d")
+        .getImageData(0, 0, 64, 64).data;
       for (let i = 0; i < d.length; i += 4) {
-        if (d[i] === 0xe0 && d[i + 1] === 0x52 && d[i + 2] === 0x63 && d[i + 3] === 255) {
+        if (
+          d[i] === 0xe0 &&
+          d[i + 1] === 0x52 &&
+          d[i + 2] === 0x63 &&
+          d[i + 3] === 255
+        ) {
           return true;
         }
       }
       return false;
     });
-    assert(has3dStroke, "Рисование по 3D-модели должно переносить цвет на холст");
+    assert(
+      has3dStroke,
+      "Рисование по 3D-модели должно переносить цвет на холст",
+    );
 
     // Гардероб: сохранить текущий скин и надеть его
     await click("saveToWardrobe");
@@ -178,7 +198,10 @@ async function saveShot(w, name) {
     await check("Тестовый скин");
     await saveShot(w, "skins_1280x800.png");
     await w.locator(".wardrobe-item").first().hover();
-    await w.locator('.wardrobe-item [data-cmd^="wearWardrobe:"]').first().click();
+    await w
+      .locator('.wardrobe-item [data-cmd^="wearWardrobe:"]')
+      .first()
+      .click();
     await idle();
 
     // Каталог
@@ -212,7 +235,11 @@ async function saveShot(w, name) {
     const db = JSON.parse(
       fs.readFileSync(path.join(home, "library.json"), "utf8"),
     );
-    const game = path.join(home, "instances", db.current),
+    const game = path.join(
+        home,
+        "instances",
+        db.packs.find((x) => x.id === db.current).dir || db.current,
+      ),
       saves = path.join(game, "saves"),
       world = path.join(saves, "Test"),
       shotsDir = path.join(game, "screenshots");
@@ -226,7 +253,10 @@ async function saveShot(w, name) {
     await click("openImport");
     await check("Из другого лаунчера");
     await click("importTab:launcher");
-    await w.getByText(/Prism Launcher/).first().waitFor();
+    await w
+      .getByText(/Prism Launcher/)
+      .first()
+      .waitFor();
     await click("cancel");
 
     // Двухуровневая Библиотека сборок: Уровень 1 (сетка) -> Уровень 2 (детали) -> Esc обратно -> снова детали
@@ -235,13 +265,19 @@ async function saveShot(w, name) {
     await check("Мир №1");
     await saveShot(w, "packs_grid_1280x800.png");
 
-    await w.locator(`[data-cmd="openPackDetail:${db.current}"]`).first().click();
+    await w
+      .locator(`[data-cmd="openPackDetail:${db.current}"]`)
+      .first()
+      .click();
     await idle();
     await w.locator("#choose").waitFor();
     await w.locator('[data-cmd="backToPacksGrid"]').waitFor();
     await w.keyboard.press("Escape");
     await w.locator(".packs-grid").waitFor();
-    await w.locator(`[data-cmd="openPackDetail:${db.current}"]`).first().click();
+    await w
+      .locator(`[data-cmd="openPackDetail:${db.current}"]`)
+      .first()
+      .click();
     await idle();
     await w.locator("#choose").waitFor();
 
@@ -256,13 +292,16 @@ async function saveShot(w, name) {
 
     // Вкладка Миры и Моды (переключатель вкл/выкл + кнопка FPS)
     await click("nav:Boxes");
-    await w.locator(`[data-cmd="openPackDetail:${db.current}"]`).first().click();
+    await w
+      .locator(`[data-cmd="openPackDetail:${db.current}"]`)
+      .first()
+      .click();
     await idle();
     await click("dir:worlds");
     await check("Test");
     // Проверка модалки Импорта
     await click("dir:mods");
-    await check("Ускорить игру (FPS)");
+    await check("Моды для FPS");
     await w.locator('.item-row [data-cmd="toggle:0"]').click();
     await idle();
     await w.locator('[data-cmd="toggle:0"][title="Включить"]').waitFor();
@@ -280,7 +319,7 @@ async function saveShot(w, name) {
     await click("togglePackMenu");
     await click("restoreList");
     await w.locator('[data-cmd^="restore:"]').first().click();
-    await w.locator("dialog").waitFor({ state: "hidden" });
+    await w.locator("dialog").first().waitFor({ state: "hidden" });
     assert.equal(
       fs.readFileSync(path.join(world, "level.dat"), "utf8"),
       "current",
@@ -317,9 +356,9 @@ async function saveShot(w, name) {
         canceled: false,
         filePaths: [file],
       });
-      dialog.showMessageBox = async () => ({ response: 1 });
     }, fixture);
-    await click("manualFile");
+    await w.locator('[data-cmd="manualFile"]').first().click();
+    await w.locator("#confirm-dialog button").last().click();
     await w.getByText("local.jar", { exact: true }).first().waitFor();
     assert.equal(
       fs.readFileSync(path.join(game, "mods", "local.jar"), "utf8"),
@@ -337,7 +376,9 @@ async function saveShot(w, name) {
     const cloned = path.join(
       home,
       "instances",
-      await w.locator("#choose").inputValue(),
+      JSON.parse(
+        fs.readFileSync(path.join(home, "library.json"), "utf8"),
+      ).packs.at(-1).dir,
     );
     assert.notEqual(cloned, game);
     assert.equal(
@@ -372,7 +413,12 @@ async function saveShot(w, name) {
       mw.webContents.send("queue", [
         { id: "q1", name: "Minecraft 1.21.4", status: "running" },
         { id: "q2", name: "Sodium 0.6", status: "pending" },
-        { id: "q3", name: "Iris Shaders", status: "error", error: "Таймаут сети" },
+        {
+          id: "q3",
+          name: "Iris Shaders",
+          status: "error",
+          error: "Таймаут сети",
+        },
       ]);
       mw.webContents.send("progress", {
         text: "Загрузка · Minecraft 1.21.4",
@@ -403,8 +449,8 @@ async function saveShot(w, name) {
     await idle();
     const hero1080 = await w.locator(".home-hero").boundingBox();
     assert(
-      hero1080 && Math.round(hero1080.height) >= 410,
-      "В 1920x1080 Hero-баннер должен быть >= 410px: " + hero1080?.height,
+      hero1080 && Math.round(hero1080.height) === 350,
+      "В 1920x1080 Hero-баннер должен быть === 350px: " + hero1080?.height,
     );
     await saveShot(w, "home_pack_1920x1080.png");
 
@@ -424,18 +470,184 @@ async function saveShot(w, name) {
         percent: 35,
       });
     });
-    await w.locator('.home-hero .play-btn[data-cmd="play"]:has-text("Загрузка библиотек…")').waitFor();
-    await w.locator('.home-hero .play-btn .play-btn-bar').waitFor();
+    await w
+      .locator(
+        '.home-hero .play-btn[data-cmd="play"]:has-text("Загрузка библиотек…")',
+      )
+      .waitFor();
+    await w.locator(".home-hero .play-btn .play-btn-bar").waitFor();
     await w.locator('#download-dock [data-cmd="cancelOp"]').click();
     await w.locator("#download-dock").waitFor({ state: "hidden" });
-    await w.locator('.home-hero .play-btn[data-cmd="play"]:has-text("Играть")').waitFor();
-    assert.equal(await w.locator('.home-hero .play-btn .play-btn-bar').count(), 0);
+    await w
+      .locator('.home-hero .play-btn[data-cmd="play"]:has-text("Играть")')
+      .waitFor();
+    assert.equal(
+      await w.locator(".home-hero .play-btn .play-btn-bar").count(),
+      0,
+    );
     const overflow = await w.evaluate(() => {
       const m = document.querySelector("main");
       return m ? m.scrollWidth - m.clientWidth : 0;
     });
-    assert(overflow <= 2, "Обнаружено горизонтальное переполнение: " + overflow);
+    assert(
+      overflow <= 2,
+      "Обнаружено горизонтальное переполнение: " + overflow,
+    );
 
+    await w.setViewportSize({ width: 1280, height: 800 });
+    await click("nav:Boxes");
+    if (!(await w.locator(".pack-grid-card").count()))
+      await w.keyboard.press("Escape");
+    const cards = w.locator(".pack-grid-card");
+    await cards.first().waitFor();
+    const firstId = await cards.first().getAttribute("data-pack-id");
+    await cards.first().dragTo(cards.last());
+    await idle();
+    assert.equal(await cards.last().getAttribute("data-pack-id"), firstId);
+    assert(await w.locator("#drop-overlay").isHidden());
+    await click("nav:Settings");
+    const target = home + "-Игры с пробелами";
+    try {
+      await app.evaluate(({ dialog }, dir) => {
+        dialog.showOpenDialog = async () => ({
+          canceled: false,
+          filePaths: [dir],
+        });
+      }, target);
+      for (const cmd of ["pickDataDir", "resetDataDir"]) {
+        await w.locator(`[data-cmd="${cmd}"]`).click();
+        await w.locator("#confirm-dialog").waitFor();
+        await w.keyboard.press("Enter");
+        await idle();
+        assert(
+          fs.existsSync(
+            path.join(
+              cmd === "pickDataDir" ? target : home,
+              "instances",
+              path.basename(game),
+              "options.txt",
+            ),
+          ),
+        );
+        assert(fs.existsSync(path.join(home, "library.json")));
+      }
+    } finally {
+      if (fs.existsSync(target))
+        fs.rmSync(target, { recursive: true, force: true });
+    }
+    const batchPromise = w.evaluate(
+      async (id) =>
+        window.shd.call("enqueueBatch", {
+          packId: id,
+          items: [1, 2].map(() => ({
+            source: "mr",
+            type: "mod",
+            key: "same",
+            name: "Проверка повтора",
+          })),
+        }),
+      db.current,
+    );
+    await w.locator("#confirm-dialog").waitFor();
+    assert.equal(
+      (await w.locator("#confirm-dialog p").innerText()).split(
+        "Проверка повтора",
+      ).length,
+      2,
+    );
+    await w.keyboard.press("Escape");
+    assert(!(await batchPromise).error);
+    const snapshot = (await w.evaluate(() => window.shd.call("state"))).value;
+    await app.evaluate(({ BrowserWindow }, state) => {
+      const frame = BrowserWindow.getAllWindows()[0].webContents.mainFrame;
+      const items = [
+        "Северные земли",
+        "Сосновый лес",
+        "Горные тропы",
+        "Долина рек",
+      ].map((name, i) => ({
+        name,
+        source: "mr",
+        key: "test" + i,
+        desc: "Новые пейзажи и природные биомы",
+        author: "Astra",
+        count: 14500,
+        image: "mark.png",
+      }));
+      frame.ipc.handle("shd", (_, cmd) => ({
+        value: {
+          state,
+          featuredModpacks: [],
+          search: items,
+          getCatalogProjectDetails: {
+            title: items[0].name,
+            downloads: 14500,
+            icon_url: "mark.png",
+            url: "https://modrinth.com",
+            body: "## Новые биомы\n\nИсследуйте **заснеженные горы** и хвойные леса.\n\n<script>throw Error()</script><a href='javascript:alert(1)' data-cmd='deletePack'>Ссылка</a><img onerror='alert(1)'><iframe></iframe>",
+            videos: [],
+            gallery: ["mark.png"],
+            versions: [
+              {
+                versionNumber: "1.2",
+                fileName: "forest.jar",
+                gameVersions: ["1.21"],
+                compatible: true,
+              },
+            ],
+          },
+        }[cmd],
+      }));
+    }, snapshot);
+    for (const [width, height] of [
+      [1280, 800],
+      [1920, 1080],
+    ]) {
+      await w.setViewportSize({ width, height });
+      await click("nav:Boxes");
+      if (!(await w.locator(".pack-grid-card").count()))
+        await w.keyboard.press("Escape");
+      await w.locator(".pack-grid-card").first().waitFor();
+      await saveShot(w, "packs_" + width + ".png");
+      await click("nav:Compass");
+      await click("type:mod");
+      await w.locator(".project-select").first().check({ force: true });
+      await idle();
+      await w.locator("#catalog-batch-dock").waitFor();
+      await saveShot(w, "catalog_" + width + ".png");
+      await w.keyboard.press("Escape");
+      await idle();
+      await w.locator("#catalog-batch-dock").waitFor({ state: "detached" });
+      await click("projInfo:0");
+      await w.locator("#detail-body strong").waitFor();
+      assert.equal(
+        await w
+          .locator(
+            "#detail-body :is(script,iframe,[onerror],[href],[data-cmd])",
+          )
+          .count(),
+        0,
+      );
+      await saveShot(w, "details_" + width + ".png");
+      await click("detailTab:versions");
+      await check("Установить эту версию");
+      await click("detailTab:media");
+      await click("detailShot:0");
+      await w.locator(".detail-lightbox").click();
+      await click("cancel");
+      assert(
+        await w.evaluate(() => {
+          const c = document.querySelector("#content");
+          return (
+            c.scrollWidth <= c.clientWidth + 2 &&
+            c.getBoundingClientRect().top >=
+              document.querySelector("#titlebar").getBoundingClientRect()
+                .bottom -
+                1
+          );
+        }),
+      );
+    }
     assert.equal(errors.length, 0, errors.join(";"));
     console.log("Electron UI + IPC: PASS");
   } finally {

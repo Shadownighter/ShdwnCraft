@@ -46,7 +46,7 @@ ShdwnCraft/
 | `npm run win` | Полная сборка `ShdwnCraft-Setup-<версия>.exe`, `latest.yml` и `SHA256SUMS` |
 | `./tests/windows.ps1 -Setup .\ShdwnCraft-Setup-<версия>.exe` | Проверка установщика, встроенного Python, окна и удаления в тестовой среде |
 
-## 4. Что нужно для перехода от `1.0.0-rc.1` к финальному `1.0.0`
+## 4. Что остаётся проверить перед публичным выпуском 1.0.0
 
 1. **Регистрация собственных приложений OAuth и API:**
    - **Microsoft Azure:** зарегистрировать Public Client (`http://localhost:38643/`), получить одобрение доступа к Minecraft Services, проверить живой вход в разделе «Аккаунты» с `SHD_MSA_ID`.

@@ -1,9 +1,14 @@
+import { PackIcon, packAccentStyle, packSelect } from "../pack-icons";
+import {
+  matchesVersionFilter, versionFilterKeys, versionFilterLabels,
+  type MinecraftVersion, type VersionChannel, type VersionFilters,
+} from "../../minecraft-versions";
+
 import {
   Button,
   Card,
-  Dropdown,
-  LOADER_ICONS,
-  PackIcon,
+  Segmented,
+  Switch,
   Tabs,
   esc,
   fmtBytes,
@@ -12,6 +17,43 @@ import {
 } from "../components";
 import { icon } from "../icons";
 import { currentPack, loaderLabel, store } from "../store";
+import { createCustomSelect } from "../select";
+
+export function packVersionChannels(filters: VersionFilters): { id: VersionChannel; label: string }[] {
+  const channels: { id: VersionChannel; label: string }[] = [{ id: "release", label: "Релизы" }];
+  if (filters.showSnapshots || filters.showExperimental) channels.push({ id: "snapshot", label: "Снапшоты" });
+  if (filters.showBeta || filters.showAlpha) channels.push({ id: "classic", label: "Классика (Beta/Alpha)" });
+  return channels;
+}
+
+export function renderPackVersionChannels(channel: VersionChannel, filters: VersionFilters) {
+  return Segmented(packVersionChannels(filters), channel, "pickModalChannel");
+}
+
+export function renderPackVersionSelect(
+  versions: MinecraftVersion[], channel: VersionChannel, selected: string, filters: VersionFilters, savedVersion = "",
+) {
+  const option = (version: MinecraftVersion) => ({
+    value: version.id, label: version.id, detail: version.installed ? "Установлена" : undefined,
+  });
+  const current = selected === savedVersion ? versions.find(version => version.id === selected) : undefined;
+  const options = versions.filter(version => matchesVersionFilter(version, channel, filters)).map(option);
+  return createCustomSelect("mc", "Версия Minecraft", options, selected, {
+    currentOption: current ? option(current) : undefined,
+    emptyContent: `<div class="stack version-list-empty">
+      <small>${filters.onlyInstalled ? "В этом канале нет установленных версий." : "По этим фильтрам версий нет."}</small>
+      ${Button({ cmd: "resetPackVersionFilter", label: "Сбросить фильтр", variant: "ghost" })}
+    </div>`,
+  });
+}
+
+export function renderPackVersionFilter(filters: VersionFilters) {
+  return `<div id="pack-version-filter" class="version-filter-popover" popover="auto"
+    role="dialog" aria-label="Фильтр версий Minecraft">
+    ${versionFilterKeys.filter(key => key !== "showSnapshots").map(key =>
+      Switch("pack-version-" + key, versionFilterLabels[key], filters[key], "", "pack-version-filter")).join("")}
+  </div>`;
+}
 
 const OPT_MOD_HINTS = [
   "sodium",
@@ -38,6 +80,10 @@ function hasOptimizationMod(): boolean {
   return false;
 }
 
+const gridFilters = ["Все", "Избранные", "Forge", "Fabric", "NeoForge", "Vanilla"];
+const orders = ["Мой порядок", "Недавние", "По названию"];
+export const gridOptions = { filter: 0, order: 0 };
+
 function renderPacksGrid(): string {
   const st = store.state;
   const q = store.packSearch.trim().toLowerCase();
@@ -51,33 +97,20 @@ function renderPacksGrid(): string {
     </div>
   </div>`;
 
-  if (!st.packs.length) {
-    return `${topBar}
-      <div class="empty-cards-grid">
-        <button type="button" data-cmd="new" class="ui-card spotlight empty-action-card stagger-item" style="--i:0">
-          <span class="pack-badge">${icon("Plus", 20)}</span>
-          <h3>Создать с нуля</h3>
-          <small>Выберите версию игры и тип модов (Fabric, Forge, NeoForge или Quilt).</small>
-        </button>
-        <button type="button" data-cmd="nav:Compass" class="ui-card spotlight empty-action-card stagger-item" style="--i:1">
-          <span class="pack-badge">${icon("Compass", 20)}</span>
-          <h3>Выбрать в каталоге</h3>
-          <small>Готовые популярные сборки из Modrinth и CurseForge с установкой в 1 клик.</small>
-        </button>
-        <button type="button" data-cmd="openImport" class="ui-card spotlight empty-action-card stagger-item" style="--i:2">
-          <span class="pack-badge">${icon("Download", 20)}</span>
-          <h3>Импорт или перенос</h3>
-          <small>Откройте файл (.mrpack, .zip, .shdwn) или перенесите сборки из другого лаунчера.</small>
-        </button>
-      </div>`;
-  }
-
-  const sorted = [...st.packs].sort((a, b) => {
-    if (!!a.favorite !== !!b.favorite) return a.favorite ? -1 : 1;
-    if (a.id === st.current) return -1;
-    if (b.id === st.current) return 1;
-    return (b.lastPlayed || "").localeCompare(a.lastPlayed || "");
+  const {filter, order} = gridOptions;
+  const chips = (labels: string[], command: string, selected: number) =>
+    labels.map((label, i) => `<button type="button" data-cmd="${command}:${i}" aria-pressed="${selected === i}">${label}</button>`).join("");
+  const controls = `<div class="grid-controls">
+    <div role="group" aria-label="Фильтр сборок">${chips(gridFilters, "gridFilter", filter)}</div>
+    <div role="group" aria-label="Сортировка">${chips(orders, "gridOrder", order)}</div>
+  </div>`;
+  const sorted = st.packs.filter(pack => {
+    if (filter === 0) return true;
+    if (filter === 1) return pack.favorite;
+    return pack.loader === gridFilters[filter].toLowerCase();
   });
+  if (order === 1) sorted.sort((a, b) => (b.lastPlayed || "").localeCompare(a.lastPlayed || ""));
+  if (order === 2) sorted.sort((a, b) => a.name.localeCompare(b.name, "ru", {numeric:true}));
   const visible = q
     ? sorted.filter(
         (x) =>
@@ -87,28 +120,22 @@ function renderPacksGrid(): string {
       )
     : sorted;
 
-  if (!visible.length) {
-    return `${topBar}<div class="empty">Сборки по запросу «${esc(store.packSearch)}» не найдены.</div>`;
-  }
-
-  return `${topBar}
+  return `<div data-page-region="packs-search">${topBar}</div><div data-page-region="packs-filters">${controls}</div><div data-page-region="packs-grid">
+    ${!visible.length && st.packs.length ? '<small>По этим условиям сборок нет.</small>' : ""}
     <div class="packs-grid">
       ${visible
         .map((x, idx) => {
-          const ldr = LOADER_ICONS[x.loader] || LOADER_ICONS.vanilla;
           const cover = x.cover
             ? x.cover.startsWith("https://")
               ? x.cover
               : `shd-local://cover/${encodeURIComponent(x.cover)}`
             : "";
           const isCurrent = x.id === st.current;
-          return `<article class="pack-grid-card spotlight stagger-item ${isCurrent ? "is-current" : ""}" data-pack-id="${esc(x.id)}" style="--i:${idx}">
-            <div class="pack-grid-cover" data-cmd="openPackDetail:${esc(x.id)}" style="--lc:${ldr.color}">
-              ${
-                cover
-                  ? `<img loading="lazy" src="${esc(cover)}" alt="${esc(x.name)}">`
-                  : `<div class="pack-grid-placeholder">${PackIcon(x, 54)}</div>`
-              }
+          return `<article draggable="${order === 0}" class="pack-grid-card stagger-item ${isCurrent ? "is-current" : ""}" data-pack-id="${esc(x.id)}" style="--i:${idx};${packAccentStyle(x)}">
+            <div class="pack-grid-cover" data-cmd="openPackDetail:${esc(x.id)}">
+              ${cover ? `<img draggable="false" loading="lazy" src="${esc(cover)}" alt="${esc(x.name)}">` : ""}
+              <div class="pack-grid-icon pack-icon-glow">${PackIcon(x, cover ? 64 : 92)}</div>
+              ${isCurrent ? '<span class="selected-pack-tag">Выбрана</span>' : ""}
               <div class="pack-grid-badges">
                 <span class="tag is-accent">${esc(loaderLabel(x.loader))}</span>
                 <span class="tag">${esc(x.mc)}</span>
@@ -123,28 +150,23 @@ function renderPacksGrid(): string {
                 <small>${x.loader !== "vanilla" ? `Модов: ${x.modCount || 0}` : "Обычная игра"}${x.playTime ? ` · ${fmtDuration(x.playTime)}` : ""}</small>
               </div>
               <div class="split">
-                ${Button({ cmd: `quickPlay:${x.id}`, label: "Играть", ico: "Play", variant: isCurrent ? "primary" : "default" })}
-                <div class="menu-anchor">
-                  ${Button({ cmd: `toggleGridCardMenu:${x.id}`, ico: "MoreHorizontal", variant: "icon", title: "Действия со сборкой" })}
-                  <div id="pack-card-menu-${esc(x.id)}" class="menu-drop menu-drop-up" hidden>
-                    <button type="button" data-cmd="openPackDetail:${esc(x.id)}" class="ctx-item">${icon("FolderOpen", 15)}<span>Открыть содержимое</span></button>
-                    <button type="button" data-cmd="editPack:${esc(x.id)}" class="ctx-item">${icon("SlidersHorizontal", 15)}<span>Настроить</span></button>
-                    <button type="button" data-cmd="clonePackModal:${esc(x.id)}" class="ctx-item">${icon("Copy", 15)}<span>Создать копию</span></button>
-                    <button type="button" data-cmd="createShortcut:${esc(x.id)}" class="ctx-item">${icon("ExternalLink", 15)}<span>Ярлык на рабочий стол</span></button>
-                    <button type="button" data-cmd="exportPack:${esc(x.id)}" class="ctx-item">${icon("ArrowUpFromLine", 15)}<span>Экспорт…</span></button>
-                    <div class="ctx-sep"></div>
-                    <button type="button" data-cmd="deletePackById:${esc(x.id)}" class="ctx-item is-danger">${icon("Trash2", 15)}<span>Удалить</span></button>
-                  </div>
-                </div>
+                ${Button({ cmd: `quickPlay:${x.id}`, label: "Играть", ico: "Play", disabled: store.launchingPackId === x.id || (st.playing && st.playingPackId === x.id), variant: isCurrent ? "primary" : "default" })}
+                ${Button({ cmd: `toggleGridCardMenu:${x.id}`, ico: "MoreHorizontal", variant: "icon", attrs: 'aria-haspopup="true" aria-controls="ctx-menu" aria-expanded="false"', title: "Действия со сборкой" })}
               </div>
             </div>
           </article>`;
         })
         .join("")}
-    </div>`;
+      <article class="pack-create-card" draggable="false">
+        ${icon("Plus", 28)}
+        <h3>Добавить сборку</h3>
+        ${Button({cmd:"new", label:"Создать новую"})}
+        ${Button({cmd:"findPacks", label:"Найти в Каталоге", variant:"ghost"})}
+      </article>
+    </div></div>`;
 }
 
-export function renderPacks(): string {
+export function renderPacks(loadingFiles = false): string {
   const st = store.state;
   const p = currentPack();
 
@@ -155,18 +177,7 @@ export function renderPacks(): string {
   const topBar = `<div class="split">
     <div class="row">
       ${Button({ cmd: "backToPacksGrid", label: "Все сборки", ico: "ArrowLeft" })}
-      <div style="min-width:220px;max-width:320px">${Dropdown(
-        "choose",
-        Object.fromEntries(
-          st.packs.map((x) => [
-            x.id,
-            `${x.favorite ? "★ " : ""}${x.name} · ${x.mc}`,
-          ]),
-        ),
-        p.id,
-        "",
-        "Переключение сборки",
-      )}</div>
+      <div style="min-width:220px;max-width:320px">${packSelect("choose", p.id, "Переключение сборки")}</div>
     </div>
     <div class="row">
       ${Button({ cmd: "new", label: "Новая сборка", ico: "Plus", variant: "ghost" })}
@@ -203,27 +214,9 @@ export function renderPacks(): string {
       </div>
 
       <div class="row" style="gap:8px">
-        ${Button({ cmd: "play", label: "Играть", ico: "Play", variant: "primary" })}
+        ${Button({ cmd: "play", label: "Играть", ico: "Play", variant: "primary", disabled: store.launchingPackId === p.id || (st.playing && st.playingPackId === p.id) })}
         ${Button({ cmd: "edit", label: "Настроить", ico: "SlidersHorizontal" })}
-        <div class="menu-anchor">
-          ${Button({ cmd: "togglePackMenu", ico: "MoreHorizontal", variant: "icon", title: "Ещё действия" })}
-          <div id="pack-more-menu" class="menu-drop" hidden>
-            <button type="button" data-cmd="open" class="ctx-item">${icon("FolderOpen", 15)}<span>Открыть папку сборки</span></button>
-            <button type="button" data-cmd="open:logs" class="ctx-item">${icon("FileText", 15)}<span>Открыть журнал (logs)</span></button>
-            <button type="button" data-cmd="repair" class="ctx-item">${icon("RefreshCw", 15)}<span>Проверить и починить файлы</span></button>
-            <button type="button" data-cmd="createShortcut:${esc(p.id)}" class="ctx-item">${icon("ExternalLink", 15)}<span>Ярлык на рабочий стол</span></button>
-            <div class="ctx-sep"></div>
-            <button type="button" data-cmd="pickPackCover" class="ctx-item">${icon("Camera", 15)}<span>Сменить обложку</span></button>
-            ${p.cover ? `<button type="button" data-cmd="clearPackCover" class="ctx-item">${icon("ImageOff", 15)}<span>Сбросить обложку</span></button>` : ""}
-            <button type="button" data-cmd="clonePackModal:${esc(p.id)}" class="ctx-item">${icon("Copy", 15)}<span>Создать копию</span></button>
-            <button type="button" data-cmd="exportModal" class="ctx-item">${icon("ArrowUpFromLine", 15)}<span>Экспорт сборки…</span></button>
-            <div class="ctx-sep"></div>
-            <button type="button" data-cmd="backup" class="ctx-item">${icon("Archive", 15)}<span>Сделать копию миров</span></button>
-            <button type="button" data-cmd="restoreList" class="ctx-item">${icon("RotateCcw", 15)}<span>Восстановить миры</span></button>
-            <div class="ctx-sep"></div>
-            <button type="button" data-cmd="deletePack" class="ctx-item is-danger">${icon("Trash2", 15)}<span>Удалить сборку</span></button>
-          </div>
-        </div>
+        ${Button({ cmd: "togglePackMenu", ico: "MoreHorizontal", variant: "icon", attrs: 'aria-haspopup="true" aria-controls="ctx-menu" aria-expanded="false"', title: "Ещё действия" })}
       </div>
     </div>
   `,
@@ -247,13 +240,13 @@ export function renderPacks(): string {
     )}
     <div class="row">
       ${
-        showQuickOpt
-          ? Button({ cmd: "quickOptFps", label: "Ускорить игру (FPS)", ico: "Zap" })
+        showQuickOpt && store.items.length>0
+          ? Button({ cmd: "quickOptFps", label: "Моды для FPS", ico: "Zap" })
           : ""
       }
       ${
-        store.packTab === "mods" && p.loader !== "vanilla"
-          ? Button({ cmd: "checkModUpdates", label: "Обновления", ico: "RefreshCw" })
+        store.packTab === "mods" && p.loader !== "vanilla" && store.items.length>0
+          ? Button({ cmd: "checkModUpdates", label: "Обновить моды", ico: "RefreshCw" })
           : ""
       }
       ${
@@ -296,8 +289,8 @@ export function renderPacks(): string {
                       <small>${fmtBytes(w.sizeBytes)} · ${fmtDate(w.updatedAt)}</small>
                     </span>
                     <div class="row hover-reveal" style="gap:6px;flex-wrap:nowrap">
-                      ${Button({ cmd: `playWorld:${w.name}`, label: "Сразу в мир", ico: "Play", title: "Запустить игру сразу в это сохранение, минуя главное меню" })}
-                      ${Button({ cmd: `copyWorldSeed:${w.name}`, label: "Ключ мира", ico: "Copy", title: "Скопировать ключ мира (Сид)" })}
+                      ${Button({ cmd: `playWorld:${w.name}`, label: "Сразу в мир", ico: "Play", disabled: store.launchingPackId === p.id || (st.playing && st.playingPackId === p.id), title: "Запустить игру сразу в это сохранение, минуя главное меню" })}
+                      ${Button({ cmd: `copyWorldSeed:${w.name}`, label: "Сид мира", ico: "Copy", title: "Скопировать сид мира" })}
                       ${Button({ cmd: `openWorld:${w.name}`, ico: "FolderOpen", variant: "icon", title: "Открыть папку мира" })}
                       ${Button({ cmd: `deleteWorld:${w.name}`, ico: "Trash2", variant: "icon", extraClass: "is-danger", title: "Удалить мир (с копией)" })}
                     </div>
@@ -342,7 +335,7 @@ export function renderPacks(): string {
                   const dup = !!meta?.duplicate;
                   const managed = meta?.managed;
                   const verText = meta?.modVersion || "";
-                  return `<div class="item-row ${off ? "is-disabled" : ""} stagger-item" style="--i:${fi}">
+                  return `<div ${store.packTab==="mods" ? `data-mod-name="${esc(x)}"` : ""} class="item-row ${off ? "is-disabled" : ""} stagger-item" style="--i:${fi}">
                     <div class="grow" style="min-width:0">
                       <div class="row" style="gap:8px">
                         <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.replace(/\.disabled$/, ""))}</span>
@@ -354,9 +347,10 @@ export function renderPacks(): string {
                               : ""
                         }
                         ${dup ? `<span class="tag is-warn" title="В папке mods найдено несколько версий одного мода">Повтор мода</span>` : ""}
-                        ${incompat ? `<span class="tag is-warn" title="${esc(meta.reason)}">Несовместим</span>` : ""}
+                        ${incompat ? `<span class="tag compatibility-badge">Не подходит</span>` : ""}
                       </div>
-                      ${meta?.modName ? `<small>${esc(meta.modName)}${incompat && meta.reason ? " · " + esc(meta.reason) : ""}</small>` : ""}
+                      ${meta?.modName ? `<small>${esc(meta.modName)}</small>` : ""}
+                      ${incompat && meta.reason ? `<small class="compatibility-reason" title="${esc(meta.reason)}">${esc(meta.reason)}</small>` : ""}
                     </div>
                     <div class="row" style="gap:6px;flex-wrap:nowrap">
                       <span class="hover-reveal row" style="gap:6px">
@@ -368,7 +362,11 @@ export function renderPacks(): string {
                   </div>`;
                 })
                 .join("")}</div>`
-            : `<p>Здесь пока пусто — добавьте файлы из Каталога, кнопкой «Из файла» или перетащите мышью.</p>`
+            : showQuickOpt && !store.items.length ? `<div class="empty-cards-grid">${[
+ ["add","Найти моды в Каталоге","Найдите моды для этой сборки"],
+ ["quickOptFps","Установить набор для плавной игры (FPS)","Сначала покажем подходящие моды"],
+ ["manualFile","Добавить свой файл (.jar)","Выберите скачанный мод на компьютере"]
+ ].map(([cmd,label,hint])=>`<button class="ui-card stack" data-cmd="${cmd}"><strong>${label}</strong><small>${hint}</small></button>`).join("")}</div>` : `<p>Здесь пока пусто — добавьте файлы из Каталога, кнопкой «Из файла» или перетащите мышью.</p>`
         }
       </div>
     `,
@@ -377,5 +375,14 @@ export function renderPacks(): string {
     );
   }
 
-  return `${topBar}${headerCard}${tabBar}${bodyHtml}`;
+  return `<div data-page-region="pack-actions">${topBar}</div>
+    <div data-page-region="pack-summary">${headerCard}</div>
+    <div data-page-region="pack-tabs">${tabBar}</div>
+    <div data-page-region="pack-files">${loadingFiles ? '<div class="empty" role="status">Загружаем файлы…</div>' : bodyHtml}</div>`;
+}
+
+export function packSelectionBar(count:number) {
+  return `<strong>Выбрано: ${count}</strong><small>Ctrl + клик — добавить · Shift + клик — диапазон · Esc — снять</small>
+    <button type="button" class="ui-btn" data-cmd="showSelection">Только выбранные</button>
+    <button type="button" class="ui-btn" data-cmd="resetSelection">Снять</button>`;
 }

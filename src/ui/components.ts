@@ -184,22 +184,6 @@ export function AvatarHead(
   return `<span class="avatar-wrap" style="width:${size}px;height:${size}px">${steveSvg}<img class="avatar-head-img fallback-img" src="${esc(headUrl)}" alt=""></span>`;
 }
 
-export function Dropdown(
-  id: string,
-  entries: Record<string, string>,
-  selected: string,
-  cls = "",
-  ariaLabel = "",
-): string {
-  const opts = Object.entries(entries)
-    .map(
-      ([k, text]) =>
-        `<option value="${esc(k)}" ${k === selected ? "selected" : ""}>${esc(text)}</option>`,
-    )
-    .join("");
-  return `<select id="${esc(id)}" class="ui-select ${cls}" ${ariaLabel ? `aria-label="${esc(ariaLabel)}"` : ""}>${opts}</select>`;
-}
-
 export function Field(labelText: string, controlHtml: string): string {
   return `<label class="ui-field"><span>${esc(labelText)}</span>${controlHtml}</label>`;
 }
@@ -264,6 +248,7 @@ export function showContextMenu(
   x: number,
   y: number,
   entries: MenuEntry[],
+  anchor?: HTMLElement,
 ): void {
   el.innerHTML = entries
     .map((e) =>
@@ -274,10 +259,19 @@ export function showContextMenu(
     .join("");
   el.hidden = false;
   const rect = el.getBoundingClientRect();
-  const px = Math.min(x, window.innerWidth - rect.width - 10);
-  const py = Math.min(y, window.innerHeight - rect.height - 10);
-  el.style.left = `${Math.max(8, px)}px`;
-  el.style.top = `${Math.max(8, py)}px`;
+  const viewport = document.documentElement;
+  const gap = 8;
+  const anchorRect = anchor?.getBoundingClientRect();
+  if (anchorRect) {
+    x = anchorRect.left;
+    y = anchorRect.bottom + gap;
+    if (x + rect.width > viewport.clientWidth - gap)
+      x = anchorRect.right - rect.width;
+    if (y + rect.height > viewport.clientHeight - gap)
+      y = anchorRect.top - rect.height - gap;
+  }
+  el.style.left = `${Math.max(gap, Math.min(x, viewport.clientWidth - rect.width - gap))}px`;
+  el.style.top = `${Math.max(gap, Math.min(y, viewport.clientHeight - rect.height - gap))}px`;
 }
 
 export function hideContextMenu(el: HTMLElement): void {

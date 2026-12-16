@@ -3,11 +3,12 @@ from datetime import datetime, timezone
 import re, os, hashlib, json, zipfile, shutil, tempfile, uuid, time, tomllib
 from urllib.parse import urlsplit, urljoin
 import requests
-from engine import need, progress, Problem
+from engine import need, progress, Problem, event
+from archive_security import archive_target, checked_zip_entries
 
 MR = "https://api.modrinth.com/v2/"
 CF = "https://api.curseforge.com/v1/"
-UA = "Shadownighter/ShdwnCraft/1.0.0-rc.1 (personal desktop launcher)"
+UA = "Shadownighter/ShdwnCraft/1.0.0 (personal desktop launcher)"
 FOLDERS = {"mod": "mods", "resourcepack": "resourcepacks", "shader": "shaderpacks"}
 CLASSES = {"mod": 6, "modpack": 4471, "resourcepack": 12, "shader": 6552}
 LOADERS = {"vanilla": 0, "forge": 1, "fabric": 4, "quilt": 5, "neoforge": 6}
@@ -168,7 +169,7 @@ def download(url, path, hashes, label=""):
                 except ValueError:
                     total = 0
                 started = time.monotonic()
-                last = started
+                last = 0
                 with temp.open("xb") as out:
                     for chunk in r.iter_content(131072):
                         if not chunk:
@@ -177,8 +178,8 @@ def download(url, path, hashes, label=""):
                         out.write(chunk)
                         h.update(chunk)
                         now = time.monotonic()
-                        if now - last >= 0.35:
-                            done = out.tell()
+                        done = out.tell()
+                        if now - last >= 0.18 or done == total:
                             elapsed = max(0.05, now - started)
                             speed = int(done / elapsed)
                             pct = round(min(100, done * 100 / total), 1) if total else None
@@ -186,6 +187,7 @@ def download(url, path, hashes, label=""):
                             progress(
                                 "Загрузка · " + title,
                                 stage="download",
+                                unit="bytes",
                                 current=done,
                                 total=total or None,
                                 percent=pct,
@@ -271,6 +273,8 @@ def search(d):
     sort = d.get("sort", "relevance")
     page = max(0, min(100, int(d.get("page", 0))))
     compat_only = d.get("compatibleOnly", True) is not False
+    if p and kind == "mod" and compat_only and p["loader"] == "vanilla":
+        return []
     if d["source"] == "cf":
         cf_sort = {"relevance": 1, "downloads": 6, "updated": 3, "newest": 11}.get(sort, 6)
         cf_q = " ".join(part for part in [q, CF_CAT_KEYWORDS.get(cat, cat if cat else "")] if part)[:100]
@@ -302,7 +306,11 @@ def search(d):
                 updated=x.get("dateModified", ""),
                 author=((x.get("authors") or [{}])[0]).get("name", ""),
                 categories=[c.get("name", "") for c in (x.get("categories") or [])[:3]],
-                latestVersion=((x.get("latestFilesIndexes") or [{}])[0]).get("gameVersion", ""),
+                latestVersion=p["mc"] if p and compat_only and kind != "modpack" else ((x.get("latestFilesIndexes") or [{}])[0]).get("gameVersion", ""),
+                gameVersions=list(dict.fromkeys(
+                    idx["gameVersion"] for idx in (x.get("latestFilesIndexes") or [])
+                    if idx.get("gameVersion")
+                )),
                 loaders=list(
                     dict.fromkeys(
                         cf_loader_names[idx["modLoader"]]
@@ -353,7 +361,8 @@ def search(d):
             updated=x.get("date_modified", ""),
             author=x.get("author", ""),
             categories=(x.get("categories") or [])[:3],
-            latestVersion=vers[-1] if vers else "",
+            latestVersion=p["mc"] if p and compat_only and kind != "modpack" else (vers[-1] if vers else ""),
+            gameVersions=vers,
             loaders=[c for c in (x.get("categories") or []) if c in LOADERS],
             source="mr",
         )
@@ -404,6 +413,9 @@ def cf_file(project, fileid=None, kind=None, p=None):
     project = int(project)
     if fileid:
         f = api(f"mods/{project}/files/{int(fileid)}", cf=True)
+        if kind != "modpack":
+            versions = f.get("gameVersions", [])
+            need(p["mc"] in versions and (kind != "mod" or p["loader"] in [x.lower() for x in versions]), "Версия не подходит этой сборке")
     else:
         params = {"pageSize": 25}
         if kind != "modpack":
@@ -431,6 +443,8 @@ def cf_file(project, fileid=None, kind=None, p=None):
 def mr_file(project, version=None, kind=None, p=None):
     if version:
         v = api("version/" + slug(version))
+        need(not project or v["project_id"] == project, "Версия относится к другому проекту")
+        need(kind == "modpack" or p["mc"] in v["game_versions"], "Версия игры не подходит")
     else:
         params = {}
         if kind != "modpack":
@@ -486,6 +500,120 @@ def _installed_project_ids(folder):
         if "cf" in ref and ((folder / rel).exists() or (folder / (rel + ".disabled")).exists()):
             ids.add(("cf", str(ref["cf"])))
     return ids
+
+
+def catalog_target_files(item, pack):
+    kind, key = item["type"], slug(item["key"])
+    if kind == "mod" and pack["loader"] == "vanilla":
+        return []
+    if item["source"] == "mr":
+        params = {"game_versions": json.dumps([pack["mc"]])}
+        if kind == "mod":
+            params["loaders"] = json.dumps([pack["loader"]])
+        return api(f"project/{key}/version", params)
+    params = {"gameVersion": pack["mc"], "pageSize": 25}
+    if kind == "mod":
+        params["modLoaderType"] = LOADERS[pack["loader"]]
+    return api(f"mods/{int(key)}/files", params, cf=True)
+
+
+def catalog_compatibility(item, pack):
+    try:
+        files_key = "files" if item["source"] == "mr" else "downloadUrl"
+        return any(row.get(files_key) for row in catalog_target_files(item, pack))
+    except (Problem, requests.RequestException, ValueError) as error:
+        event(console=f"ERROR [Каталог] {type(error).__name__}: {error}"[:600])
+        return None
+
+
+def file_changes(key, file_id):
+    try:
+        return api(f"mods/{int(key)}/files/{int(file_id)}/changelog", cf=True) or ""
+    except (Problem, requests.RequestException, ValueError):
+        return None
+
+
+def required_projects(row, mr):
+    if mr:
+        return [dep["project_id"] for dep in row.get("dependencies") or []
+                if dep.get("dependency_type") == "required" and dep.get("project_id")]
+    return [str(dep["modId"]) for dep in row.get("dependencies") or []
+            if dep.get("relationType") == 3 and dep.get("modId")]
+
+
+def project_details(d, folder):
+    from concurrent.futures import ThreadPoolExecutor
+    if d.get("mode") == "compatibility":
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return list(pool.map(lambda item: catalog_compatibility(item, d["pack"]), d["items"]))
+    if d.get("mode") == "changelog":
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return list(pool.map(lambda file_id: file_changes(d["key"], file_id), d["ids"]))
+    mr = d["source"] == "mr"
+    key, kind, pack = slug(d["key"]), d["type"], d.get("pack")
+    path = "project/" + key if mr else f"mods/{int(key)}"
+    project = api(path, cf=not mr)
+    links = {k: project.get(k) for k in ("source_url", "wiki_url", "discord_url")} if mr else project.get("links") or {}
+    body = (project.get("body") if mr else api(path + "/description", cf=True)) or ""
+    rows = api(path + "/version") if mr else api(path + "/files", {"pageSize": 40}, cf=True)
+    def version_info(v):
+        games = v.get("game_versions" if mr else "gameVersions") or []
+        loaders = v.get("loaders") or [x.lower() for x in games if x.lower() in LOADERS]
+        if not mr:
+            games = [g for g in games if g.lower() not in LOADERS and g not in ("Client", "Server")]
+        compatible = kind == "modpack" or bool(pack and pack["mc"] in games and
+            (kind != "mod" or (pack["loader"] != "vanilla" and pack["loader"] in loaders)))
+        files = v.get("files") or []
+        file = next((f for f in files if f.get("primary")), files[0] if files else {})
+        return dict(id=str(v["id"]), versionNumber=v.get("version_number") or v.get("displayName"),
+            releaseType=v.get("version_type") or {1:"release",2:"beta",3:"alpha"}.get(v.get("releaseType")),
+            gameVersions=games, loaders=loaders, datePublished=v.get("date_published") or v.get("fileDate"),
+            downloads=v.get("downloads", v.get("downloadCount", 0)), fileName=file.get("filename") or v.get("fileName"),
+            size=file.get("size") or v.get("fileLength") or 0,
+            changelog=(v.get("changelog") or "") if mr else None,
+            available=bool(files if mr else v.get("downloadUrl")),
+            compatible=compatible and bool(files if mr else v.get("downloadUrl")))
+
+    visible_rows = rows[:40]
+    versions = [version_info(row) for row in visible_rows]
+    checked = mr or len(rows) < 40 or any(version["compatible"] for version in versions)
+    if pack and kind != "modpack" and not any(version["compatible"] for version in versions):
+        extra = []
+        if mr:
+            # Modrinth already returned its full list. Reuse older compatible releases.
+            extra = [row for row in rows[40:] if version_info(row)["compatible"]][:8]
+        elif not checked and (kind != "mod" or pack["loader"] != "vanilla"):
+            try:
+                extra = catalog_target_files(d, pack)
+                checked = True
+            except (Problem, requests.RequestException, ValueError) as error:
+                event(console=f"ERROR [Версии] {type(error).__name__}: {error}"[:600])
+        ids = {row["id"] for row in visible_rows}
+        visible_rows.extend([row for row in extra if row["id"] not in ids][:8])
+        versions = [version_info(row) for row in visible_rows]
+    pattern = r"(?:https?://)?(?:www\.)?(?:youtube\.com/(?:watch\?(?:[^ \n]*?&)?v=|embed/)|youtu\.be/)([\w-]{11})(?![\w-])"
+    ids = dict.fromkeys(re.findall(pattern, body + " " + str(links), re.ASCII))
+    images = [x for x in project.get("gallery" if mr else "screenshots") or [] if x.get("url")]
+    candidates = [i for i, version in enumerate(versions) if version["compatible"]]
+    chosen = next((i for i in candidates if versions[i]["releaseType"] == "release"), next(iter(candidates), 0))
+    deps = []
+    for dep in dict.fromkeys(required_projects(visible_rows[chosen], mr) if visible_rows else []):
+        try:
+            data = api("project/" + slug(dep)) if mr else api(f"mods/{int(dep)}", cf=True)
+            deps.append(data.get("title") or data.get("name") or dep)
+        except (Problem, requests.RequestException, ValueError):
+            deps.append(dep)
+    return dict(title=project.get("title") or project.get("name"), body=body, versions=versions, compatibilityConfirmed=checked,
+        updated=project.get("updated") or project.get("dateModified"),
+        loaders=project.get("loaders") or list(dict.fromkeys(l for v in versions for l in v["loaders"])),
+        gameVersions=project.get("game_versions") or list(dict.fromkeys(g for v in versions for g in v["gameVersions"])),
+        dependencies=deps, captions=[x.get("title") or x.get("description") or "" for x in images],
+        gallery=[x["url"] for x in images],
+        videos=[dict(id=i,url="https://youtu.be/"+i) for i in ids], links=links,
+        url=f"https://modrinth.com/project/{key}" if mr else links.get("websiteUrl"),
+        icon_url=project.get("icon_url") or (project.get("logo") or {}).get("url"),
+        downloads=project.get("downloads",project.get("downloadCount",0)), followers=project.get("followers",0),
+        license=project.get("license"),categories=project.get("categories") or [])
 
 
 def project_info(d, folder):
@@ -655,7 +783,8 @@ def update_mods(root: Path, folder: Path, p, items):
     snap_mods = snap / "mods"
     snap_mods.mkdir(exist_ok=True)
     refs_before = records(folder)
-    (snap / "shdwn.json").write_text(json.dumps(refs_before, ensure_ascii=False), encoding="utf8")
+    (snap / "shdwn.tmp").write_text(json.dumps(refs_before, ensure_ascii=False), encoding="utf8")
+    (snap / "shdwn.tmp").replace(snap / "shdwn.json")
     before_files = set()
     mods_dir = folder / "mods"
     if mods_dir.exists():
@@ -671,7 +800,7 @@ def update_mods(root: Path, folder: Path, p, items):
             updated_count += 1
         after_files = {f.name for f in mods_dir.iterdir() if f.is_file()} if mods_dir.exists() else set()
         added_files = sorted(after_files - before_files)
-        (snap / "meta.json").write_text(
+        (snap / "meta.tmp").write_text(
             json.dumps(
                 {
                     "createdAt": datetime.now(timezone.utc).isoformat(),
@@ -682,6 +811,7 @@ def update_mods(root: Path, folder: Path, p, items):
             ),
             encoding="utf8",
         )
+        (snap / "meta.tmp").replace(snap / "meta.json")
     except Exception:
         # Откат к снимку при частичном сбое
         if mods_dir.exists():
@@ -716,7 +846,14 @@ def rollback_mods(root: Path, folder: Path, p):
     return "Предыдущий набор модов восстановлен."
 
 
-def install_content(folder, ref, kind, p):
+def download_checkpoint(current, total, final=False):
+    # Родитель отвечает только после возобновления. EOF также прерывает установку.
+    import sys
+    event(catalogCheckpoint=True, current=current, total=total, final=final)
+    need(sys.stdin.buffer.readline() == b"continue\n", "Загрузка отменена")
+
+
+def install_content(folder, ref, kind, p, checkpoint=None):
     need(kind != "mod" or p["loader"] != "vanilla", "Выберите сборку с загрузчиком модов.")
     refs = records(folder)
     installed_ids = _installed_project_ids(folder)
@@ -746,6 +883,8 @@ def install_content(folder, ref, kind, p):
             cur_id = str(cur_ref[cur_prov])
             if is_dep and (cur_prov, cur_id) in installed_ids:
                 continue
+            if checkpoint:
+                checkpoint(len(todo), len(todo) + 1 + len(queue))
             f = getfile(cur_ref, kind, p)
             r = f["ref"]
             provider = "cf" if "cf" in r else "mr"
@@ -785,6 +924,8 @@ def install_content(folder, ref, kind, p):
                     not dest.exists() or dest in owned,
                     "Файл уже добавлен из другого источника: " + f["name"],
                 )
+            if checkpoint:
+                checkpoint(len(todo), len(todo) + 1 + len(queue))
             progress("Загрузка · " + f["name"])
             temp = Path(work) / path
             download(f["url"], temp, f["hashes"])
@@ -799,6 +940,8 @@ def install_content(folder, ref, kind, p):
                 extra_deps += 1
             if kind == "mod":
                 queue.extend(f["deps"])
+        if checkpoint:
+            checkpoint(len(todo), len(todo), final=True)
         recovery = Path(tempfile.mkdtemp(prefix=".rollback-", dir=folder.parent))
         moved = []
         written = []
@@ -826,13 +969,60 @@ def install_content(folder, ref, kind, p):
     return "Установлено файлов: " + str(len(todo))
 
 
+def infer_mod_profile(samples, game=None, loader=None, build=""):
+    from collections import Counter
+
+    loaders, versions = Counter(), Counter()
+    # Метаданные имеют приоритет перед именем в пределах одного файла.
+    version_pattern = r"(?<![\d.])(?:1\.\d+(?:\.\d+)?|[2-9]\d\.\d+(?:\.\d+)?|\d{2}w\d{2}[a-z])(?!\d|\.\d)"
+    for name, jar in samples:
+        meta = _read_jar_meta(jar)
+        from_name = re.search(r"(?<![a-z])(neoforge|forge|fabric|quilt)(?![a-z])", name, re.I)
+        detected = meta["loaders"]
+        loaders.update(detected or ([from_name[1].lower()] if from_name else []))
+        match = re.search(version_pattern, str(meta["mcSpec"] or "")) or re.search(version_pattern, name, re.I)
+        if match:
+            versions[match[0]] += 1
+    detected_loader = loaders.most_common(1)
+    detected_version = versions.most_common(1)
+    if (not loader or loader == "vanilla") and detected_loader:
+        loader, build = detected_loader[0][0], ""
+    return dict(mc=game or (detected_version[0][0] if detected_version else "1.21.4"),
+                loader=loader or "vanilla", build=build)
+
+
+def folder_mod_samples(folder):
+    mods = folder / "mods"
+    if mods.is_dir() and not mods.is_symlink():
+        jars = sorted(p for p in mods.iterdir() if p.is_file() and not p.is_symlink() and p.suffix.lower() == ".jar")
+        for jar in jars[:15]:
+            yield jar.name, jar
+
+
+def raw_pack_prefix(names):
+    for name in names:
+        parts = name.split("/")
+        if parts[-1].lower().endswith(".jar") and parts[-2:-1] == ["mods"]:
+            return "/".join(parts[:-2]) + ("/" if len(parts) > 2 else "")
+    raise Problem("В архиве нет манифеста или папки mods с модами")
+
+
+def archive_mod_samples(archive, prefixes):
+    for prefix in prefixes:
+        jars = sorted(n for n in archive.namelist() if re.fullmatch(re.escape(prefix) + r"mods/[^/]+\.jar", n, re.I))
+        for name in jars[:15]:
+            # Вложенный JAR должен поддерживать произвольный доступ для ZipFile.
+            with tempfile.SpooledTemporaryFile(max_size=1024**2) as temp, archive.open(name) as source:
+                shutil.copyfileobj(source, temp)
+                temp.seek(0)
+                yield Path(name).name, temp
+        if jars:
+            break
+
+
 def inspect_archive(archive):
     with zipfile.ZipFile(archive) as z:
-        names = z.namelist()
-        need(
-            len(names) < 20000 and sum(i.file_size for i in z.infolist()) <= 2 * 1024**3,
-            "Архив превышает лимит",
-        )
+        names = [item.filename for item in checked_zip_entries(z, 2 * 1024**3, 19999)]
 
         def manifest(n):
             need(n in names and z.getinfo(n).file_size < 8 * 1024**2, "Неизвестный формат сборки")
@@ -841,7 +1031,7 @@ def inspect_archive(archive):
         if "modrinth.index.json" in names:
             data = manifest("modrinth.index.json")
             deps = data["dependencies"]
-            game = deps["minecraft"]
+            game = deps.get("minecraft")
             loader = "vanilla"
             build = ""
             for l in LOADERS:
@@ -856,22 +1046,32 @@ def inspect_archive(archive):
         elif "manifest.json" in names:
             data = manifest("manifest.json")
             m = data["minecraft"]
-            game = m["version"]
-            entry = next((x["id"] for x in m["modLoaders"] if x.get("primary")), "vanilla")
+            game = m.get("version")
+            entry = next((x["id"] for x in m.get("modLoaders", []) if x.get("primary")), "vanilla")
             loader, _, build = entry.partition("-")
             files = [x for x in data["files"] if x.get("required", True)]
             prefixes = [safe(data.get("overrides", "overrides")) + "/"]
             fmt = "curseforge"
             needs_cf = not bool(os.getenv("SHD_CF_KEY"))
-        else:
+        elif "shdwn.json" in names:
             data = manifest("shdwn.json")
-            game = data["mc"]
-            loader = data["loader"]
-            build = data["build"]
+            game = data.get("mc")
+            loader = data.get("loader")
+            build = data.get("build", "")
             files = data["files"]
             prefixes = ["overrides/"]
             fmt = "shdwn"
             needs_cf = any("cf" in (x.get("ref") or {}) for x in files) and not bool(os.getenv("SHD_CF_KEY"))
+        else:
+            data = {"name": Path(archive).stem}
+            game, loader, build, files = None, None, "", []
+            prefixes = [raw_pack_prefix(names)]
+            fmt = "zip"
+            needs_cf = False
+        missing_game, missing_loader = not game, loader in (None, "", "vanilla")
+        if missing_game or missing_loader:
+            inferred = infer_mod_profile(archive_mod_samples(z, prefixes), game, loader, build)
+            game, loader, build = inferred["mc"], inferred["loader"], inferred["build"]
         need(
             loader in LOADERS
             and all(
@@ -889,7 +1089,7 @@ def inspect_archive(archive):
                 if not n.startswith(prefix) or n.endswith("/"):
                     continue
                 rel = safe(n[len(prefix) :])
-                if rel == "options.txt":
+                if rel in ("options.txt", "servers.dat") or (fmt == "zip" and rel.startswith("saves/")):
                     override_count += 1
                 else:
                     try:
@@ -910,15 +1110,13 @@ def inspect_archive(archive):
         )
 
 
-def unpack(archive, folder):
+def unpack(archive, folder, checkpoint=None):
+    folder.mkdir(exist_ok=True, parents=True)
+    progress("Проверка архива сборки…", stage="modpack")
     refs = {}
     skipped = 0
     with zipfile.ZipFile(archive) as z:
-        names = z.namelist()
-        need(
-            len(names) < 20000 and sum(i.file_size for i in z.infolist()) <= 2 * 1024**3,
-            "Архив превышает лимит",
-        )
+        names = [item.filename for item in checked_zip_entries(z, 2 * 1024**3, 19999)]
 
         def manifest(n):
             need(n in names and z.getinfo(n).file_size < 8 * 1024**2, "Неизвестный формат сборки")
@@ -927,7 +1125,7 @@ def unpack(archive, folder):
         if "modrinth.index.json" in names:
             data = manifest("modrinth.index.json")
             deps = data["dependencies"]
-            game = deps["minecraft"]
+            game = deps.get("minecraft")
             loader = "vanilla"
             build = ""
             for l in LOADERS:
@@ -941,20 +1139,30 @@ def unpack(archive, folder):
         elif "manifest.json" in names:
             data = manifest("manifest.json")
             m = data["minecraft"]
-            game = m["version"]
-            entry = next((x["id"] for x in m["modLoaders"] if x.get("primary")), "vanilla")
+            game = m.get("version")
+            entry = next((x["id"] for x in m.get("modLoaders", []) if x.get("primary")), "vanilla")
             loader, _, build = entry.partition("-")
             files = [x for x in data["files"] if x.get("required", True)]
             prefixes = [safe(data.get("overrides", "overrides")) + "/"]
             fmt = "cf"
-        else:
+        elif "shdwn.json" in names:
             data = manifest("shdwn.json")
-            game = data["mc"]
-            loader = data["loader"]
-            build = data["build"]
+            game = data.get("mc")
+            loader = data.get("loader")
+            build = data.get("build", "")
             files = data["files"]
             prefixes = ["overrides/"]
             fmt = "own"
+        else:
+            data = {"name": Path(archive).stem}
+            game, loader, build, files = None, None, "", []
+            prefixes = [raw_pack_prefix(names)]
+            fmt = "zip"
+            needs_cf = False
+        missing_game, missing_loader = not game, loader in (None, "", "vanilla")
+        if missing_game or missing_loader:
+            inferred = infer_mod_profile(archive_mod_samples(z, prefixes), game, loader, build)
+            game, loader, build = inferred["mc"], inferred["loader"], inferred["build"]
         need(
             loader in LOADERS
             and all(
@@ -966,18 +1174,15 @@ def unpack(archive, folder):
             "Проверьте версию и загрузчик сборки",
         )
         need(len(files) <= 1500, "Слишком много файлов")
+        destinations = set()
         for i, x in enumerate(files):
-            pct = round((i + 1) * 100 / len(files), 1) if files else 100
-            progress(
-                f"Сборка · {i + 1} / {len(files)}",
-                stage="modpack",
-                current=i + 1,
-                total=len(files),
-                percent=pct,
-            )
+            if checkpoint:
+                checkpoint(i, len(files))
             if fmt == "mr" or fmt == "own" and "path" in x and "downloads" in x:
                 path = content_path(x["path"])
-                download(x["downloads"][0], folder / path, x["hashes"])
+                need(path.casefold() not in destinations, "Список загрузок содержит повторяющийся путь.")
+                destinations.add(path.casefold())
+                download(x["downloads"][0], archive_target(folder, path), x["hashes"])
                 refs[path] = {k: x[k] for k in ["path", "downloads", "hashes"]}
             else:
                 if fmt == "cf":
@@ -994,25 +1199,41 @@ def unpack(archive, folder):
                     f = getfile(ref, kind, {"mc": game, "loader": loader})
                 need("/" not in f["name"], "Некорректное имя файла")
                 path = content_path(FOLDERS[kind] + "/" + f["name"])
-                download(f["url"], folder / path, f["hashes"])
+                need(path.casefold() not in destinations, "Список загрузок содержит повторяющийся путь.")
+                destinations.add(path.casefold())
+                download(f["url"], archive_target(folder, path), f["hashes"])
                 refs[path] = f["ref"]
             if fmt == "own" and x.get("disabled"):
-                (folder / path).rename(folder / (path + ".disabled"))
-        for prefix in prefixes:
-            for n in names:
-                if not n.startswith(prefix) or n.endswith("/"):
+                archive_target(folder, path).rename(archive_target(folder, path + ".disabled"))
+            progress("Загрузка файлов сборки…", stage="modpack", unit="files",
+                     current=i + 1, total=len(files), percent=(i + 1) * 100 / len(files))
+        if checkpoint:
+            checkpoint(len(files), len(files), final=True)
+        entries = [(prefix, name) for prefix in prefixes for name in names
+                   if name.startswith(prefix) and not name.endswith("/")]
+        if entries:
+            progress("Распаковка сборки…", stage="modpack")
+        last_report = 0
+        for index, (prefix, name) in enumerate(entries, 1):
+            rel = safe(name[len(prefix):])
+            if rel not in ("options.txt", "servers.dat") and not (fmt == "zip" and rel.startswith("saves/")):
+                try:
+                    content_path(rel)
+                except Problem:
+                    skipped += 1
                     continue
-                rel = safe(n[len(prefix) :])
-                target = folder / rel
-                if rel != "options.txt":
-                    try:
-                        content_path(rel)
-                    except Problem:
-                        skipped += 1
-                        continue
-                target.parent.mkdir(exist_ok=True, parents=True)
-                with z.open(n) as src, target.open("wb") as out:
-                    shutil.copyfileobj(src, out)
+            target = archive_target(folder, rel)
+            target.parent.mkdir(exist_ok=True, parents=True)
+            with z.open(name) as src, target.open("wb") as out:
+                shutil.copyfileobj(src, out)
+            now = time.monotonic()
+            if now - last_report >= .18 or index == len(entries):
+                progress("Распаковка сборки…", stage="modpack", unit="files",
+                         current=index, total=len(entries), percent=index * 100 / len(entries))
+                last_report = now
+    if files and (missing_game or missing_loader):
+        inferred = infer_mod_profile(folder_mod_samples(folder), None if missing_game and game == "1.21.4" else game, loader, build)
+        game, loader, build = inferred["mc"], inferred["loader"], inferred["build"]
     save(folder, refs)
     return dict(
         name=str(data["name"])[:60] or game,
@@ -1112,9 +1333,16 @@ def _ver_tuple(v: str):
     return tuple(nums[:4]) if nums else ()
 
 
+def _cmp_ver(a: tuple[int, ...], b: tuple[int, ...]) -> int:
+    n = max(len(a), len(b), 3)
+    pa = a + (0,) * (n - len(a))
+    pb = b + (0,) * (n - len(b))
+    return -1 if pa < pb else (1 if pa > pb else 0)
+
+
 def _match_single_mc(expr: str, mc_ver: str) -> bool:
     e = expr.strip()
-    if not e or e in ("*", "x"):
+    if not e or e in ("*", "x") or "${" in e:
         return True
     mc_t = _ver_tuple(mc_ver)
     if not mc_t:
@@ -1122,44 +1350,77 @@ def _match_single_mc(expr: str, mc_ver: str) -> bool:
     if e.endswith(".x") or e.endswith(".*"):
         pref = _ver_tuple(e[:-2])
         return mc_t[: len(pref)] == pref if pref else True
-    if e[0] in "[(" and e[-1] in "])" and "," in e:
-        inner = e[1:-1]
-        parts = [x.strip() for x in inner.split(",", 1)]
-        lo, hi = parts[0], parts[1]
+    if e[0] in "[(" and e[-1] in "])":
+        inner = e[1:-1].strip()
+        if "," not in inner:
+            t = _ver_tuple(inner)
+            if not t:
+                return True
+            return e[0] == "[" and e[-1] == "]" and _cmp_ver(mc_t, t) == 0
+        lo, hi = [x.strip() for x in inner.split(",", 1)]
         if lo:
             lo_t = _ver_tuple(lo)
-            if lo_t and (mc_t < lo_t if e[0] == "[" else mc_t <= lo_t):
-                return False
+            if lo_t:
+                c = _cmp_ver(mc_t, lo_t)
+                if c < 0 if e[0] == "[" else c <= 0:
+                    return False
         if hi:
             hi_t = _ver_tuple(hi)
             if hi_t:
-                pad_mc = mc_t + (0,) * max(0, len(hi_t) - len(mc_t))
-                pad_hi = hi_t + (0,) * max(0, len(mc_t) - len(hi_t))
-                if pad_mc > pad_hi if e[-1] == "]" else pad_mc >= pad_hi:
+                c = _cmp_ver(mc_t, hi_t)
+                if c > 0 if e[-1] == "]" else c >= 0:
                     return False
         return True
     if e.startswith("~"):
         t = _ver_tuple(e[1:])
-        return len(t) >= 2 and mc_t[:2] == t[:2] and mc_t >= t if t else True
+        if not t:
+            return True
+        if _cmp_ver(mc_t, t) < 0:
+            return False
+        upper = (t[0], t[1] + 1, 0) if len(t) >= 2 else (t[0] + 1, 0, 0)
+        return _cmp_ver(mc_t, upper) < 0
     if e.startswith("^"):
         t = _ver_tuple(e[1:])
-        return bool(t) and mc_t[0] == t[0] and mc_t >= t
+        if not t:
+            return True
+        return _cmp_ver(mc_t, t) >= 0 and _cmp_ver(mc_t, (t[0] + 1, 0, 0)) < 0
     for op in (">=", "<=", ">", "<", "="):
         if e.startswith(op):
             t = _ver_tuple(e[len(op) :])
             if not t:
                 return True
+            c = _cmp_ver(mc_t, t)
             if op == ">=":
-                return mc_t >= t
+                return c >= 0
             if op == "<=":
-                return mc_t <= t
+                return c <= 0
             if op == ">":
-                return mc_t > t
+                return c > 0
             if op == "<":
-                return mc_t < t
-            return mc_t == t
+                return c < 0
+            return c == 0
     t = _ver_tuple(e)
-    return mc_t == t if t else True
+    return _cmp_ver(mc_t, t) == 0 if t else True
+
+
+def _split_maven_ranges(spec: str) -> list[str]:
+    out, cur, depth = [], [], 0
+    for ch in spec:
+        if ch in "[(":
+            depth += 1
+        elif ch in "])":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            part = "".join(cur).strip()
+            if part:
+                out.append(part)
+            cur = []
+        else:
+            cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        out.append(tail)
+    return out
 
 
 def _mc_spec_compatible(spec, mc_ver: str) -> bool:
@@ -1168,13 +1429,29 @@ def _mc_spec_compatible(spec, mc_ver: str) -> bool:
     if isinstance(spec, list):
         return any(_mc_spec_compatible(x, mc_ver) for x in spec)
     if isinstance(spec, str):
-        if "||" in spec:
-            return any(_mc_spec_compatible(part, mc_ver) for part in spec.split("||"))
-        tokens = spec.split()
-        if len(tokens) > 1 and all(any(tok.startswith(p) for p in (">", "<", "=", "~", "^", "[")) for tok in tokens):
+        s = spec.strip()
+        if not s or "${" in s:
+            return True
+        if "||" in s:
+            return any(_mc_spec_compatible(part, mc_ver) for part in s.split("||"))
+        maven_parts = _split_maven_ranges(s)
+        if len(maven_parts) > 1:
+            return any(_mc_spec_compatible(part, mc_ver) for part in maven_parts)
+        tokens = s.split()
+        if len(tokens) > 1 and all(any(tok.startswith(p) for p in (">", "<", "=", "~", "^", "[", "(")) for tok in tokens):
             return all(_match_single_mc(tok, mc_ver) for tok in tokens)
-        return _match_single_mc(spec, mc_ver)
+        return _match_single_mc(s, mc_ver)
     return True
+
+
+def _format_mc_spec(spec) -> str:
+    if not spec:
+        return ""
+    if isinstance(spec, list):
+        vals = [str(x).strip() for x in spec if str(x).strip() and "${" not in str(x)]
+        return " / ".join(vals)
+    s = str(spec).strip()
+    return "" if "${" in s else s
 
 
 def _pick_fabric_icon(icon_field) -> str:
@@ -1189,6 +1466,8 @@ def _pick_fabric_icon(icon_field) -> str:
 
 def _read_jar_meta(jar_path: Path):
     meta = {
+        "isZip": False,
+        "hasDescriptor": False,
         "loaders": [],
         "mcSpec": None,
         "modId": "",
@@ -1198,9 +1477,11 @@ def _read_jar_meta(jar_path: Path):
     }
     try:
         with zipfile.ZipFile(jar_path) as z:
+            meta["isZip"] = True
             names = set(z.namelist())
             if "fabric.mod.json" in names and z.getinfo("fabric.mod.json").file_size < 1024**2:
                 info = json.loads(z.read("fabric.mod.json").decode("utf8", errors="replace"))
+                meta["hasDescriptor"] = True
                 meta["loaders"].append("fabric")
                 meta["modId"] = str(info.get("id", ""))
                 meta["modName"] = str(info.get("name") or meta["modId"])
@@ -1211,7 +1492,11 @@ def _read_jar_meta(jar_path: Path):
                 meta["iconPath"] = _pick_fabric_icon(info.get("icon"))
             if "quilt.mod.json" in names and z.getinfo("quilt.mod.json").file_size < 1024**2:
                 qinfo = json.loads(z.read("quilt.mod.json").decode("utf8", errors="replace"))
+                meta["hasDescriptor"] = True
                 ql = qinfo.get("quilt_loader") or {}
+                for dep in ql.get("depends") or []:
+                    if isinstance(dep, dict) and dep.get("id") == "minecraft":
+                        meta["mcSpec"] = meta["mcSpec"] or dep.get("versions")
                 meta["loaders"].append("quilt")
                 if not meta["modId"]:
                     meta["modId"] = str(ql.get("id", ""))
@@ -1219,10 +1504,33 @@ def _read_jar_meta(jar_path: Path):
                     meta["modName"] = str(md.get("name") or meta["modId"])
                     meta["modVersion"] = str(ql.get("version") or "")
                     meta["iconPath"] = _pick_fabric_icon(md.get("icon"))
-            for toml_name, ldr in (("META-INF/neoforge.mods.toml", "neoforge"), ("META-INF/mods.toml", "forge")):
+            for toml_name, default_ldr in (("META-INF/neoforge.mods.toml", "neoforge"), ("META-INF/mods.toml", "forge")):
                 if toml_name in names and z.getinfo(toml_name).file_size < 1024**2:
                     tdata = tomllib.loads(z.read(toml_name).decode("utf8", errors="replace"))
-                    meta["loaders"].append(ldr)
+                    meta["hasDescriptor"] = True
+                    deps_root = tdata.get("dependencies") or {}
+                    dep_lists = list(deps_root.values()) if isinstance(deps_root, dict) else []
+                    if default_ldr == "neoforge":
+                        meta["loaders"].append("neoforge")
+                    else:
+                        has_neo, has_forge = False, False
+                        for lst in dep_lists:
+                            if not isinstance(lst, list):
+                                continue
+                            for dep in lst:
+                                if not isinstance(dep, dict):
+                                    continue
+                                did = str(dep.get("modId") or "").lower()
+                                if did == "neoforge":
+                                    has_neo = True
+                                elif did == "forge":
+                                    has_forge = True
+                        if has_neo and not has_forge:
+                            meta["loaders"].append("neoforge")
+                        elif has_neo and has_forge:
+                            meta["loaders"].extend(["forge", "neoforge"])
+                        else:
+                            meta["loaders"].append("forge")
                     mods_arr = tdata.get("mods") or []
                     if isinstance(mods_arr, list) and mods_arr and isinstance(mods_arr[0], dict):
                         m0 = mods_arr[0]
@@ -1236,13 +1544,40 @@ def _read_jar_meta(jar_path: Path):
                             meta["iconPath"] = m0["logoFile"].lstrip("/")
                     if not meta["iconPath"] and isinstance(tdata.get("logoFile"), str):
                         meta["iconPath"] = tdata["logoFile"].lstrip("/")
-                    if not meta["mcSpec"] and meta["modId"]:
-                        dep_tbl = (tdata.get("dependencies") or {}).get(meta["modId"]) or []
-                        if isinstance(dep_tbl, list):
-                            for dep in dep_tbl:
+                    if not meta["mcSpec"]:
+                        search_lists = []
+                        if meta["modId"] and isinstance(deps_root, dict) and isinstance(deps_root.get(meta["modId"]), list):
+                            search_lists.append(deps_root[meta["modId"]])
+                        search_lists.extend(dep_lists)
+                        for lst in search_lists:
+                            if not isinstance(lst, list):
+                                continue
+                            for dep in lst:
                                 if isinstance(dep, dict) and dep.get("modId") == "minecraft":
-                                    meta["mcSpec"] = dep.get("versionRange")
-                                    break
+                                    vr = dep.get("versionRange")
+                                    if isinstance(vr, str) and "${" not in vr:
+                                        meta["mcSpec"] = vr
+                                        break
+                            if meta["mcSpec"]:
+                                break
+            if "mcmod.info" in names and z.getinfo("mcmod.info").file_size < 1024**2:
+                raw_info = json.loads(z.read("mcmod.info").decode("utf8", errors="replace"), strict=False)
+                meta["hasDescriptor"] = True
+                if "forge" not in meta["loaders"]:
+                    meta["loaders"].append("forge")
+                items = raw_info if isinstance(raw_info, list) else (raw_info.get("modList") if isinstance(raw_info, dict) else [])
+                if isinstance(items, list) and items and isinstance(items[0], dict):
+                    m0 = items[0]
+                    if not meta["modId"]:
+                        meta["modId"] = str(m0.get("modid") or "")
+                        meta["modName"] = str(m0.get("name") or meta["modId"])
+                        v_raw = str(m0.get("version") or "")
+                        if v_raw and not v_raw.startswith("${"):
+                            meta["modVersion"] = v_raw
+                    if not meta["mcSpec"]:
+                        mcv = m0.get("mcversion")
+                        if isinstance(mcv, str) and mcv.strip() and "${" not in mcv:
+                            meta["mcSpec"] = mcv.strip()
     except Exception:
         pass
     return meta
@@ -1308,6 +1643,78 @@ def switch_mod_version(folder: Path, d):
     return install_content(folder, ref, "mod", p)
 
 
+def validate_mod_files(paths, p):
+    pack_loader = str((p or {}).get("loader", "vanilla")).lower()
+    mc_ver = str((p or {}).get("mc", ""))
+    accepted = {
+        "fabric": {"fabric"},
+        "quilt": {"quilt", "fabric"},
+        "forge": {"forge"},
+        "neoforge": {"neoforge", "forge"} if mc_ver == "1.20.1" else {"neoforge"},
+        "vanilla": set(),
+    }.get(pack_loader, {pack_loader})
+    loader_ru = {
+        "fabric": "Fabric",
+        "quilt": "Quilt",
+        "forge": "Forge",
+        "neoforge": "NeoForge",
+        "vanilla": "Vanilla",
+    }
+    pack_str = f"{loader_ru.get(pack_loader, pack_loader)} {mc_ver}".strip()
+    out = []
+    for raw in paths or []:
+        fp = str(raw or "")
+        name = Path(fp).name or fp
+        if pack_loader == "vanilla":
+            out.append({
+                "path": fp,
+                "name": name,
+                "ok": False,
+                "reason": "На сборку Vanilla нельзя установить моды — смените загрузчик на Forge, Fabric, NeoForge или Quilt в настройках сборки",
+            })
+            continue
+        jar = Path(fp)
+        if not name.lower().endswith(".jar") or not jar.is_file():
+            out.append({
+                "path": fp,
+                "name": name,
+                "ok": False,
+                "reason": f"Файл «{name}» не является .jar-модом Minecraft",
+            })
+            continue
+        meta = _read_jar_meta(jar)
+        if not meta["isZip"] or not meta["hasDescriptor"]:
+            out.append({
+                "path": fp,
+                "name": name,
+                "ok": False,
+                "reason": f"Файл «{name}» не является модом Minecraft",
+            })
+            continue
+        detected = list(dict.fromkeys(meta["loaders"]))
+        loader_ok = bool(set(detected) & accepted) if detected else False
+        mc_ok = _mc_spec_compatible(meta["mcSpec"], mc_ver) if meta["mcSpec"] else True
+        if not loader_ok or not mc_ok:
+            req_loaders = "/".join(loader_ru.get(x, x) for x in detected)
+            req_mc = _format_mc_spec(meta["mcSpec"])
+            req_str = f"{req_loaders} {req_mc}".strip() or "другая конфигурация"
+            out.append({
+                "path": fp,
+                "name": name,
+                "ok": False,
+                "reason": f"Файл «{name}» не подходит: требуется {req_str}, а ваша сборка — {pack_str}",
+            })
+            continue
+        out.append({
+            "path": fp,
+            "name": name,
+            "ok": True,
+            "modName": meta["modName"] or "",
+            "modVersion": meta["modVersion"] or "",
+        })
+    return out
+
+
 def inspect_mods(folder: Path, icons_dir: Path, p):
     mods_dir = folder / "mods"
     if not mods_dir.exists() or not p:
@@ -1318,7 +1725,7 @@ def inspect_mods(folder: Path, icons_dir: Path, p):
         "fabric": {"fabric"},
         "quilt": {"quilt", "fabric"},
         "forge": {"forge"},
-        "neoforge": {"neoforge", "forge"},
+        "neoforge": {"neoforge", "forge"} if mc_ver == "1.20.1" else {"neoforge"},
         "vanilla": set(),
     }.get(pack_loader, {pack_loader})
     loader_ru = {
@@ -1413,45 +1820,62 @@ def process(d):
     root = Path(d["root"])
     base = root / "instances"
     base.mkdir(exist_ok=True, parents=True)
+    if cmd == "inferModProfile":
+        return infer_mod_profile(folder_mod_samples(Path(d["path"])), d.get("mc"), d.get("loader"), d.get("build", ""))
     if cmd == "search":
         return search(d)
     if cmd == "featuredModpacks":
         return featured_modpacks()
+    if cmd == "projectDetails":
+        return project_details(d, base / (p.get("dir") or p["id"]) if p else base)
     if cmd == "projectInfo":
-        return project_info(d, base / p["id"] if p else base)
+        return project_info(d, base / (p.get("dir") or p["id"]) if p else base)
     if cmd == "optimizationPreset":
-        return optimization_preset(d, base / p["id"])
+        return optimization_preset(d, base / (p.get("dir") or p["id"]))
     if cmd == "checkUpdates":
-        return check_updates(base / p["id"], p)
+        return check_updates(base / (p.get("dir") or p["id"]), p)
     if cmd == "updateMods":
-        return update_mods(root, base / p["id"], p, d.get("items", []))
+        return update_mods(root, base / (p.get("dir") or p["id"]), p, d.get("items", []))
     if cmd == "rollbackMods":
-        return rollback_mods(root, base / p["id"], p)
+        return rollback_mods(root, base / (p.get("dir") or p["id"]), p)
     if cmd == "hasModRollback":
         return has_mod_rollback(root, p["id"])
     if cmd == "inspectArchive":
         return inspect_archive(d["path"])
     if cmd == "inspectMods":
-        return inspect_mods(base / p["id"], root / "icons", p)
+        return inspect_mods(base / (p.get("dir") or p["id"]), root / "icons", p)
+    if cmd == "validateModFiles":
+        return validate_mod_files(d.get("paths") or [], p)
     if cmd == "modVersions":
         return mod_versions(d)
     if cmd == "switchModVersion":
-        return switch_mod_version(base / p["id"], d)
+        return switch_mod_version(base / (p.get("dir") or p["id"]), d)
     if cmd == "export":
-        return export_pack(base / p["id"], d["path"], p, d.get("mode", "light"))
+        return export_pack(base / (p.get("dir") or p["id"]), d["path"], p, d.get("mode", "light"))
     with tempfile.TemporaryDirectory(dir=base) as work:
+        checkpoint = download_checkpoint if cmd == "install" and d.get("catalogGate") else None
         if cmd == "install":
             ref = {d["source"]: slug(d["key"])}
             kind = d["type"]
+            if d.get("versionId"):
+                ref["version" if d["source"] == "mr" else "file"] = slug(d["versionId"])
+            if kind != "modpack" and d.get("batch") and (d["source"], str(d["key"])) in _installed_project_ids(base / (p.get("dir") or p["id"])):
+                return "Уже установлено"
             if kind != "modpack":
-                return install_content(base / p["id"], ref, kind, p)
+                return install_content(base / (p.get("dir") or p["id"]), ref, kind, p, checkpoint)
+            if checkpoint:
+                checkpoint(0, 1)
             f = getfile(ref, kind, p)
             archive = Path(work) / "bundle.zip"
+            if checkpoint:
+                checkpoint(0, 1)
             download(f["url"], archive, f["hashes"], f["name"])
+            if checkpoint:
+                checkpoint(1, 1)
         else:
             archive = d["path"]
         folder = Path(work) / "new"
         folder.mkdir()
-        result = unpack(archive, folder)
+        result = unpack(archive, folder, checkpoint)
         folder.rename(base / d["newId"])
         return result

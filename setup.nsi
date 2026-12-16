@@ -7,7 +7,7 @@ Unicode true
 !define Source "release\win-unpacked"
 !endif
 !ifndef Version
-!define Version "1.0.0-rc.1"
+!define Version "1.0.0"
 !endif
 !define AppKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\ShdwnCraftPersonal"
 Name "ShdwnCraft ${Version}"
@@ -15,7 +15,8 @@ OutFile "ShdwnCraft-Setup-${Version}.exe"
 InstallDir "$LOCALAPPDATA\Programs\ShdwnCraft"
 InstallDirRegKey HKCU "${AppKey}" "InstallLocation"
 RequestExecutionLevel user
-SetCompressor zlib
+SetCompressor /SOLID lzma
+SetCompressorDictSize 64
 SetCompress auto
 !define MUI_ICON "assets\mark.ico"
 !define MUI_UNICON "assets\mark.ico"

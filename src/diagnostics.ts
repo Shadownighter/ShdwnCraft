@@ -180,14 +180,15 @@ export function sanitizeReport(text: string, secrets: string[] = []): string {
   out = out.replace(/([A-Za-z]:\\Users\\)[^\\/\r\n]+/gi, "$1<USER>");
   out = out.replace(/(\/home\/)[^/\r\n]+/gi, "$1<USER>");
   out = out.replace(
-    /(--(?:accessToken|uuid|xuid|clientid)\s+)[^\s\r\n]+/gi,
+    /(--(?:accessToken|refreshToken|uuid|xuid|clientid)(?:\s+|=))(?:"[^"]*"|\S+)/gi,
     "$1<REDACTED>",
   );
-  out = out.replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, "$1<REDACTED>");
+  out = out.replace(/(\bBearer\s+)[^\s",}\r\n]+/gi, "$1<REDACTED>");
   out = out.replace(
-    /("?(?:refresh_token|access_token|client_secret|x-api-key|SHD_[A-Z0-9_]+)"?\s*[:=]\s*)"?[^"\s,\r\n}]+/gi,
+    /(["\x27]?(?:refresh[_-]?token|access[_-]?token|client_secret|session[_-]?(?:id|uuid)|uuid|xuid|x-api-key|SHD_[A-Z0-9_]+)["\x27]?\s*[:=]\s*)(?:"[^"]*"|\x27[^\x27]*\x27|[^ \t,\r\n}]+)/gi,
     "$1<REDACTED>",
   );
+  out = out.replace(/(["\x27]?authorization["\x27]?\s*[:=]\s*)[^\r\n,}]+/gi, "$1<REDACTED>");
   for (const s of secrets) {
     if (s && s.length >= 3) {
       out = out.replaceAll(s, "<REDACTED>");

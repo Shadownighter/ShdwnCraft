@@ -8,10 +8,15 @@ export const slots = [
 export type Slot = (typeof slots)[number];
 export type Settings = Partial<Record<Slot, string>>;
 
+export const SHDWNCRAFT_MS_CLIENT_ID =
+  process.env.SHDWNCRAFT_MS_CLIENT_ID?.trim() ||
+  "2a1a56a8-3597-4ef9-9107-c286f3def4c9";
+
 /** Публичные параметры по умолчанию для релиза (без приватных секретов). */
 export const DEFAULT_INTEGRATIONS: Partial<Record<Slot, string>> = {
   SHD_RELEASES: "Shadownighter/ShdwnCraft",
   SHD_ELY_ID: "shdwncraft",
+  SHD_MSA_ID: SHDWNCRAFT_MS_CLIENT_ID,
 };
 
 export function checked(k: Slot, raw: string) {
@@ -67,6 +72,7 @@ export function environmentFor(
             "import",
             "search",
             "projectInfo",
+            "projectDetails",
             "checkUpdates",
             "updateMods",
             "inspectArchive",

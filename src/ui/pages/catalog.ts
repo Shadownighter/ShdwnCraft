@@ -1,30 +1,23 @@
-import { Button, Dropdown, Tabs, esc } from "../components";
+import { remoteImageUrl } from "../description";
+import { getCompatibilityReason } from "../../catalog-compatibility";
+import { Button, Tabs, esc } from "../components";
+import { createCustomSelect } from "../select";
+import { packSelect } from "../pack-icons";
 import { icon, type IconName } from "../icons";
 import { currentPack, loaderLabel, store } from "../store";
 
-const CATEGORIES: {
-  id: string;
-  label: string;
-  ico: IconName;
-  color: string;
-}[] = [
-  { id: "", label: "Все", ico: "Globe", color: "#5eead4" },
-  { id: "horror", label: "Хоррор", ico: "Skull", color: "#f87171" },
-  { id: "combat", label: "PvP", ico: "Swords", color: "#fb923c" },
-  { id: "technology", label: "Технологии", ico: "Cpu", color: "#60a5fa" },
-  { id: "magic", label: "Магия", ico: "Sparkles", color: "#c084fc" },
-  { id: "survival", label: "Выживание", ico: "Trees", color: "#4ade80" },
-  { id: "adventure", label: "Приключения", ico: "MapIcon", color: "#fbbf24" },
-  { id: "rpg", label: "RPG", ico: "Shield", color: "#f472b6" },
+const CATEGORIES: { id: string; label: string; ico: IconName; color: string }[] = [
+  { id: "", label: "Все", ico: "LayoutGrid", color: "#22d3ee" },
+  { id: "horror", label: "Хоррор", ico: "Skull", color: "#ef4444" },
+  { id: "combat", label: "PvP", ico: "Swords", color: "#f97316" },
+  { id: "technology", label: "Технологии", ico: "Cog", color: "#60a5fa" },
+  { id: "magic", label: "Магия", ico: "Sparkles", color: "#a855f7" },
+  { id: "survival", label: "Выживание", ico: "Flame", color: "#4ade80" },
+  { id: "adventure", label: "Приключения", ico: "MapIcon", color: "#f59e0b" },
+  { id: "rpg", label: "RPG", ico: "Crown", color: "#c084fc" },
   { id: "optimization", label: "Оптимизация FPS", ico: "Zap", color: "#38bdf8" },
-  { id: "worldgen", label: "Исследование", ico: "Compass", color: "#a3e635" },
+  { id: "worldgen", label: "Исследование", ico: "Compass", color: "#10b981" },
 ];
-
-function safeThumbSrc(raw: unknown): string {
-  if (typeof raw !== "string") return "";
-  const v = raw.trim();
-  return /^https:\/\/.+/i.test(v) ? v : "";
-}
 
 function monogram(name: unknown): string {
   const words = String(name || "SC")
@@ -36,22 +29,16 @@ function monogram(name: unknown): string {
   return (words[0]?.slice(0, 2) || "SC").toUpperCase();
 }
 
-export function renderCatalog(): string {
-  const st = store.state;
-  const p = currentPack();
-  const f = store.filter;
-  const favSet = new Set(st.favoriteProjects || []);
-
-  // Hero-витрина популярной сборки (сверху)
+export function renderCatalogHero(loading: boolean): string {
   const feat = store.featured[store.featuredIndex] || store.featured[0];
   let heroHtml = "";
   if (feat) {
-    const cover = feat.gallery || feat.image || "";
+    const cover = remoteImageUrl(feat.gallery) || remoteImageUrl(feat.image);
     const isBlur = !feat.gallery && !!feat.image;
     const mcVer = feat.latestVersion || "";
     const lds = (feat.loaders || []).map(loaderLabel).slice(0, 2).join(" · ");
     heroHtml = `<section class="cat-hero">
-      ${cover ? `<img class="cat-hero-bg ${isBlur ? "is-blur" : ""}" src="${esc(cover)}" alt="">` : ""}
+      ${cover ? `<img referrerpolicy="no-referrer" class="cat-hero-bg ${isBlur ? "is-blur" : ""}" src="${esc(cover)}" alt="">` : ""}
       <div class="cat-hero-inner">
         <div class="cat-hero-info">
           <div class="row" style="gap:6px">
@@ -70,10 +57,11 @@ export function renderCatalog(): string {
           ${store.featured
             .slice(0, 8)
             .map((item, idx) => {
-              const src = safeThumbSrc(item.image) || safeThumbSrc(item.gallery);
+              const src =
+                remoteImageUrl(item.image) || remoteImageUrl(item.gallery);
               return `<button type="button" data-cmd="featPick:${idx}" class="cat-thumb-btn ${idx === store.featuredIndex ? "is-active" : ""}" title="${esc(item.name)}">
                 <span class="cat-thumb-fallback">${esc(monogram(item.name))}</span>
-                ${src ? `<img class="fallback-img" src="${esc(src)}" alt="">` : ""}
+                ${src ? `<img referrerpolicy="no-referrer" class="fallback-img" src="${esc(src)}" alt="">` : ""}
               </button>`;
             })
             .join("")}
@@ -82,19 +70,30 @@ export function renderCatalog(): string {
     </section>`;
   }
 
+  return heroHtml || (loading ? '<div class="cat-hero catalog-skeleton" aria-label="Загружаем подборку"></div>' : "");
+}
+
+export function renderCatalog(): string {
+  const st = store.state;
+  const f = store.filter;
+  const p = currentPack();
+  const favSet = new Set(st.favoriteProjects || []);
+
   // 2 аккуратных ряда категорий с цветными иконками
-  const catGrid = `<div class="cat-grid">
+  const catGrid = `<div class="cat-grid" id="catalog-categories">
     ${CATEGORIES.map(
-      (c) => `<button type="button" data-cmd="cat:${esc(c.id)}" class="cat-pill ${f.category === c.id ? "is-active" : ""}">
-        <span class="cat-pill-ico" style="background:${c.color}22;color:${c.color}">${icon(c.ico, 14)}</span>
-        <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.label)}</span>
+      (
+        c,
+      ) => `<button type="button" data-cmd="cat:${esc(c.id)}" class="cat-pill ${f.category === c.id ? "is-active" : ""}" style="--cat-c:${c.color}">
+        <span class="cat-pill-ico">${icon(c.ico, 20)}</span>
+        <span class="cat-pill-label">${esc(c.label)}</span>
       </button>`,
     ).join("")}
   </div>`;
 
   // Единая панель поиска, фильтров и типов контента
-  const filterRow = `<div class="ui-card spotlight stack" style="padding:12px 14px">
-    <div class="split">
+  const filterRow = `<div class="ui-card spotlight stack" id="catalog-controls" style="padding:12px 14px">
+    <div class="catalog-filter-top">
       ${Tabs(
         [
           { id: "modpack", label: "Сборки" },
@@ -105,36 +104,27 @@ export function renderCatalog(): string {
         f.type,
         "type",
       )}
-      <div class="row" style="gap:8px">
+      <div class="catalog-filter-options">
         ${
-          f.type !== "modpack" && st.packs.length
-            ? `<label class="row" style="gap:6px;cursor:pointer" title="Показывать только файлы для выбранной сборки (${esc(p?.mc || "")})">
+          st.packs.length
+            ? `<div class="row" id="catalog-compat" ${f.type === "modpack" ? "hidden" : ""}><label class="row" style="gap:6px;cursor:pointer" title="Показывать только файлы для выбранной сборки (${esc(p?.mc || "")})">
                 <input type="checkbox" id="compat-only-toggle" class="ui-switch" ${f.compatibleOnly ? "checked" : ""}>
                 <small>Только под мою сборку</small>
               </label>
-              <div style="min-width:170px">${Dropdown(
-                "choose",
-                Object.fromEntries(
-                  st.packs.map((x) => [x.id, `${x.name} · ${x.mc}`]),
-                ),
-                p?.id || "",
-                "",
-                "Целевая сборка",
-              )}</div>`
+              <div class="catalog-target">${packSelect("choose", p?.id || "")}</div></div>`
             : ""
         }
-        ${Button({
-          cmd: "toggleFavFilter",
-          label: `Избранное${favSet.size ? " (" + favSet.size + ")" : ""}`,
-          ico: "Heart",
-          active: f.favoritesOnly,
-        })}
+        <button type="button" class="ui-btn catalog-favorites ${f.favoritesOnly ? "is-active" : ""}"
+          data-cmd="toggleFavFilter" aria-pressed="${f.favoritesOnly}">
+          ${icon("Heart", 16)}<span data-favorite-label>Избранное${favSet.size ? " (" + favSet.size + ")" : ""}</span>
+        </button>
       </div>
     </div>
-    <div class="row" style="gap:8px">
+    <div class="catalog-search-row">
       <input id="query" class="ui-input grow" placeholder="Поиск по названию или ключевым словам…" value="${esc(f.query)}">
-      <div style="width:155px">${Dropdown(
+      <div class="catalog-sort">${createCustomSelect(
         "sort",
+        "Сортировка",
         {
           downloads: "По загрузкам",
           relevance: "Релевантность",
@@ -142,39 +132,62 @@ export function renderCatalog(): string {
           newest: "Новые",
         },
         f.sort,
-        "",
-        "Сортировка",
+        { showLabel: false },
       )}</div>
-      <div style="width:138px">${Dropdown(
+      <div class="catalog-source">${createCustomSelect(
         "source",
+        "Источник",
         { mr: "Modrinth", cf: "CurseForge" },
         f.source,
-        "",
-        "Источник",
+        { showLabel: false },
       )}</div>
       ${Button({ cmd: "search", label: "Найти", ico: "Search", variant: "primary" })}
     </div>
   </div>`;
 
-  const visible = f.favoritesOnly
-    ? store.results.filter((x) => favSet.has(`${x.source || f.source}:${x.key}`))
+  return `<div id="catalog-hero"></div>${catGrid}${filterRow}<div id="catalog-grid"></div><div id="catalog-dock">${renderCatalogDock()}</div>`;
+}
+
+export function renderCatalogResults(loading: boolean, error: string): string {
+  const f = store.filter;
+  const p = currentPack();
+  const favSet = new Set(store.state.favoriteProjects || []);
+  if (loading) {
+    const card = `<div class="catalog-card-skeleton catalog-skeleton" aria-hidden="true">
+      <div class="catalog-skeleton-cover"></div>
+      <div class="catalog-skeleton-copy"><i></i><i></i><span><b></b><b></b></span></div>
+    </div>`;
+    return `<div class="catalog-cards" aria-label="Загружаем результаты">${card.repeat(12)}</div>`;
+  }
+  if (error) return `<div class="empty">${esc(error)}</div>`;
+  const vanillaMods = f.type === "mod" && f.compatibleOnly && p?.loader === "vanilla";
+  const visible = vanillaMods ? [] : f.favoritesOnly
+    ? store.results.filter((x) =>
+        favSet.has(`${x.source || f.source}:${x.key}`),
+      )
     : store.results;
 
-  const cardsHtml = visible.length
+  const cardsHtml = vanillaMods
+    ? `<p class="compatibility-reason">${esc(getCompatibilityReason({ type: "mod" }, p).text)}</p>`
+    : visible.length
     ? `<div class="catalog-cards">
         ${visible
           .map((x, vi) => {
             const idx = store.results.indexOf(x);
             const src = x.source || f.source;
             const isFav = favSet.has(`${src}:${x.key}`);
-            const cover = x.gallery || x.image || "";
-            const isBlur = !x.gallery && !!x.image;
+            const cover = remoteImageUrl(x.gallery) || remoteImageUrl(x.image);
             const badgeLoaders = (x.loaders || []).slice(0, 2).map(loaderLabel);
-            const iconSrc = safeThumbSrc(x.image);
-            return `<article class="proj-card spotlight stagger-item" style="--i:${vi}">
-              <div class="proj-cover">
-                ${cover ? `<img loading="lazy" class="${isBlur ? "is-blur" : ""}" src="${esc(cover)}" alt="">` : ""}
-                <button type="button" data-cmd="favProj:${src}:${esc(x.key)}" class="proj-heart ${isFav ? "is-fav" : ""}" title="В избранное">${icon("Heart", 15)}</button>
+            const iconSrc = remoteImageUrl(x.image);
+            const selectable = f.type !== "modpack";
+            return `<article class="proj-card spotlight" style="--i:${vi}"
+              ${selectable ? `data-project="${idx}" data-project-key="${esc(src + ":" + x.key)}"` : ""}>
+              <div class="proj-cover ${x.gallery ? "" : "proj-cover-clean"}">
+                ${cover ? `<img referrerpolicy="no-referrer" loading="lazy" src="${esc(cover)}" alt="">` : esc(monogram(x.name))}
+                ${selectable ? `<button type="button" class="project-select" aria-label="Выбрать ${esc(x.name)}" aria-pressed="false">
+                  ${icon("Check", 17)}
+                </button>` : ""}
+                <button type="button" data-cmd="favProj:${src}:${esc(x.key)}" class="proj-heart ${isFav ? "is-fav" : ""}" aria-pressed="${isFav}" title="${isFav ? "Убрать из избранного" : "В избранное"}">${icon("Heart", 15)}</button>
                 <div class="proj-badges">
                   ${badgeLoaders.map((l: string) => `<span>${esc(l)}</span>`).join("")}
                   ${x.latestVersion ? `<span>${esc(x.latestVersion)}</span>` : ""}
@@ -184,7 +197,7 @@ export function renderCatalog(): string {
                 <div class="row" style="gap:10px;flex-wrap:nowrap">
                   <span class="proj-icon" style="position:relative;display:grid;place-items:center;overflow:hidden">
                     <small style="font-weight:700;color:var(--a)">${esc(monogram(x.name))}</small>
-                    ${iconSrc ? `<img loading="lazy" class="fallback-img" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" src="${esc(iconSrc)}" alt="">` : ""}
+                    ${iconSrc ? `<img referrerpolicy="no-referrer" loading="lazy" class="fallback-img" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" src="${esc(iconSrc)}" alt="">` : ""}
                   </span>
                   <div class="grow" style="min-width:0">
                     <h3 style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.name)}</h3>
@@ -215,5 +228,24 @@ export function renderCatalog(): string {
         </div>`
       : "";
 
-  return `${heroHtml}${catGrid}${filterRow}${cardsHtml}${pager}`;
+  return cardsHtml + pager;
+}
+
+export function catalogPauseButton() {
+  return `<button type="button" class="ui-btn dl-pause-btn" data-cmd="catalogPause"
+    title="Пауза" aria-label="Пауза" aria-pressed="false" hidden>
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path class="pause-symbol" d="M3 2h3.5v12H3zm6.5 0H13v12H9.5z"/>
+      <path class="resume-symbol" d="M4 1.5 14 8 4 14.5z"/>
+    </svg>
+  </button>`;
+}
+
+function renderCatalogDock() {
+  return `<div id="catalog-batch-dock" class="row" hidden inert>
+    <strong data-selected-count aria-live="polite"></strong>
+    ${Button({cmd:"batchOpen",label:"Открыть список"})}
+    ${Button({cmd:"batchInstall",variant:"primary",label:"Установить все"})}
+    ${Button({cmd:"batchClear",variant:"icon",ico:"X",title:"Сбросить выделение"})}
+  </div>`;
 }

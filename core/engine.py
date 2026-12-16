@@ -1,14 +1,29 @@
 """ShdwnCraft game worker. One request per process; progress via JSON lines."""
-import json, sys, os, re, subprocess, time, uuid, hashlib, secrets, contextlib, shlex, base64
+import json, sys, os, re, subprocess, time, uuid, hashlib, secrets, contextlib, shlex, base64, tempfile, shutil
 from pathlib import Path
 from urllib.parse import urlencode, urlparse, parse_qs
 import minecraft_launcher_lib as mc
 import requests
 from requests.adapters import HTTPAdapter
+from java_runtime import JVM_ENV, java_environment, java_security_flags, probe_java, secure_java
+from archive_security import archive_target
 from urllib3.util.retry import Retry
 from urllib3.exceptions import ProtocolError
 
-LAUNCHER_VERSION = "1.0.0-rc.1"
+LAUNCHER_VERSION = "1.0.0"
+
+SHDWNCRAFT_MS_CLIENT_ID = (
+    os.getenv("SHDWNCRAFT_MS_CLIENT_ID", "").strip()
+    or "2a1a56a8-3597-4ef9-9107-c286f3def4c9"
+)
+
+
+def ms_client_id() -> str:
+    return (
+        os.getenv("SHDWNCRAFT_MS_CLIENT_ID", "").strip()
+        or os.getenv("SHD_MSA_ID", "").strip()
+        or SHDWNCRAFT_MS_CLIENT_ID
+    )
 
 # Bound all provider requests, including calls from the launcher library.
 class TimedSession(requests.Session):
@@ -25,7 +40,12 @@ class TimedSession(requests.Session):
         )
         adapter = HTTPAdapter(pool_connections=32, pool_maxsize=32, max_retries=retry)
         self.mount("https://", adapter)
-        self.mount("http://", adapter)
+    def send(self, request, **kwargs):
+        if not request.url.startswith("https://"):
+            raise requests.exceptions.InvalidURL("Для загрузок требуется HTTPS.")
+        if kwargs.get("verify") is False:
+            raise requests.exceptions.SSLError("Проверка сертификата обязательна.")
+        return super().send(request, **kwargs)
 
     def request(self, *args, **kwargs):
         if kwargs.get("timeout") is None:
@@ -94,31 +114,116 @@ def need(ok, msg):
         raise Problem(msg)
 
 
-def _translate_status(raw, current="Подготовка файлов…"):
+def _translate_status(raw, current="Подготовка файлов…", stage="install"):
     text = str(raw or "").strip()
-    if re.fullmatch(r"Download [0-9a-f]{40}", text, re.I):
-        return current
     low = text.lower()
-    if "client" in low:
-        return "Загрузка клиента Minecraft…"
+    if re.match(r"^(download|check) (?:https?://|\S+\.[a-z0-9]{1,8}$|[0-9a-f]{40}$)", low):
+        return current
+    if re.search(r"\b(extract\w*|unpack\w*|decompress\w*)\b", low):
+        return "Распаковка Java…" if stage == "java" else "Распаковка компонентов…"
     if "librar" in low:
         return "Загрузка библиотек…"
     if "asset" in low:
         return "Загрузка ресурсов игры…"
-    if "jvm" in low or "runtime" in low or "java" in low:
-        return "Подготовка среды Java…"
-    if "extract" in low or "unpack" in low:
-        return "Распаковка компонентов…"
-    if "install" in low:
-        return "Установка загрузчика…"
-    if low.startswith("download "):
-        return current
-    return text or current
+    if "client" in low:
+        return "Загрузка клиента Minecraft…"
+    if any(word in low for word in ("jvm", "runtime", "java")):
+        return "Загрузка Java…"
+    if any(word in low for word in ("check", "verif")):
+        return "Проверка файлов…"
+    return current
+
+
+def install_progress_callbacks(stage, label):
+    current = 0
+    total = 0
+    max_changed = False
+    previous = None
+
+    def emit():
+        nonlocal previous
+        measured = current > 0 and total >= current
+        state = (label, current, total) if measured else (label, 0, 0)
+        if state == previous:
+            return
+        previous = state
+        progress(
+            label, stage=stage, unit="files",
+            current=current if measured else None,
+            total=total if measured else None,
+            percent=round(current * 100 / total, 1) if measured else None,
+        )
+
+    def set_status(text):
+        nonlocal label, current, total, max_changed
+        next_label = _translate_status(text, label, stage)
+        if next_label == label:
+            return
+        label = next_label
+        current = 0
+        # Некоторые установщики задают новый максимум перед статусом этапа.
+        if not max_changed or label.startswith(("Распаковка", "Проверка")):
+            total = 0
+        max_changed = False
+        emit()
+
+    def set_max(value):
+        nonlocal current, total, max_changed
+        total = int(value or 0)
+        current = 0
+        max_changed = True
+        emit()
+
+    def set_progress(value):
+        nonlocal current, max_changed
+        current = int(value or 0)
+        max_changed = False
+        emit()
+
+    return {"setStatus": set_status, "setMax": set_max, "setProgress": set_progress}
+
+
+def _xsts_error_message(xerr) -> str:
+    try:
+        code = int(xerr)
+    except (TypeError, ValueError):
+        return ""
+    return {
+        2148916233: "У этого аккаунта Microsoft ещё нет профиля Xbox. Создайте его на xbox.com и повторите вход.",
+        2148916235: "Xbox Live недоступен в регионе этого аккаунта.",
+        2148916236: "Требуется подтверждение возраста в настройках аккаунта Xbox.",
+        2148916237: "Требуется подтверждение возраста в настройках аккаунта Xbox.",
+        2148916238: "Детский аккаунт Xbox: требуется разрешение взрослого в семейной группе Microsoft.",
+    }.get(code, "")
+
+
+def _login_minecraft_xbox(uhs: str, xsts_token: str) -> dict:
+    if (
+        getattr(msa.authenticate_with_minecraft, "__module__", "")
+        != "minecraft_launcher_lib.microsoft_account"
+    ):
+        return msa.authenticate_with_minecraft(uhs, xsts_token)
+    r = requests.post(
+        "https://api.minecraftservices.com/authentication/login_with_xbox",
+        json={"identityToken": f"XBL3.0 x={uhs};{xsts_token}"},
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        timeout=25,
+    )
+    if r.status_code in (401, 403):
+        need(
+            False,
+            "Этот Azure Client ID ещё не одобрен Mojang для входа в Minecraft (нужна заявка Minecraft API Access)",
+        )
+    need(r.ok, "Minecraft Services не подтвердил доступ приложения.")
+    try:
+        return r.json()
+    except ValueError:
+        need(False, "Minecraft Services вернул некорректный ответ.")
 
 
 def oauth(kind, refresh=""):
     ms = kind == "Microsoft"
-    client = os.getenv("SHD_MSA_ID" if ms else "SHD_ELY_ID")
+    client = ms_client_id() if ms else os.getenv("SHD_ELY_ID")
     secret = os.getenv("SHD_ELY_SECRET")
     need(
         client and (ms or True),
@@ -126,6 +231,131 @@ def oauth(kind, refresh=""):
         + kind
         + " не настроен идентификатор приложения.",
     )
+    if ms:
+        try:
+            if refresh:
+                r = requests.post(
+                    "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
+                    data=dict(
+                        client_id=client,
+                        grant_type="refresh_token",
+                        scope="XboxLive.signin offline_access",
+                        refresh_token=refresh,
+                    ),
+                    timeout=25,
+                )
+                need(r.ok, "Повтори вход через Microsoft в разделе «Аккаунты».")
+                token = r.json()
+            else:
+                dc_res = requests.post(
+                    "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode",
+                    data=dict(
+                        client_id=client,
+                        scope="XboxLive.signin offline_access",
+                    ),
+                    timeout=20,
+                )
+                need(
+                    dc_res.ok,
+                    "Не удалось запросить код входа Microsoft. Попробуйте позже.",
+                )
+                dc = dc_res.json()
+                device_code = dc.get("device_code") or ""
+                user_code = dc.get("user_code") or ""
+                verify_url = dc.get("verification_uri") or "https://www.microsoft.com/link"
+                expires_in = int(dc.get("expires_in") or 900)
+                interval = max(1, int(dc.get("interval") or 5))
+                need(
+                    device_code and user_code,
+                    "Microsoft не выдал код подтверждения. Попробуйте ещё раз.",
+                )
+                event(
+                    deviceAuth=dict(
+                        code=user_code,
+                        url=verify_url,
+                        expiresIn=expires_in,
+                    )
+                )
+                progress("Введите код на сайте Microsoft…", stage="auth")
+                deadline = time.monotonic() + expires_in
+                token = {}
+                while time.monotonic() < deadline:
+                    time.sleep(interval)
+                    tr = requests.post(
+                        "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
+                        data=dict(
+                            client_id=client,
+                            grant_type="urn:ietf:params:oauth:grant-type:device_code",
+                            device_code=device_code,
+                        ),
+                        timeout=20,
+                    )
+                    tj = tr.json() if tr.content else {}
+                    if tr.ok and tj.get("access_token"):
+                        token = tj
+                        break
+                    err = tj.get("error", "")
+                    if err == "authorization_pending":
+                        continue
+                    if err == "slow_down":
+                        interval += 5
+                        continue
+                    if err == "authorization_declined":
+                        need(False, "Вход через Microsoft отменён пользователем.")
+                    if err == "expired_token":
+                        need(False, "Время действия кода истекло. Попробуйте войти снова.")
+                    need(False, "Не удалось завершить вход через Microsoft. Попробуйте ещё раз.")
+                need(
+                    token.get("access_token"),
+                    "Время действия кода истекло. Попробуйте войти снова.",
+                )
+
+            need(token.get("access_token"), "Не удалось завершить вход Microsoft.")
+            xbox = msa.authenticate_with_xbl(token["access_token"])
+            need(xbox.get("Token"), "Проверьте настройку профиля Xbox.")
+            xsts = msa.authenticate_with_xsts(xbox["Token"])
+            xsts_msg = _xsts_error_message(xsts.get("XErr"))
+            need(not xsts_msg, xsts_msg)
+            need(
+                xsts.get("Token"),
+                "Xbox не разрешил вход. Проверьте настройки аккаунта.",
+            )
+            identity = xsts["DisplayClaims"]["xui"][0]
+            session = _login_minecraft_xbox(identity["uhs"], xsts["Token"])
+            if not session.get("access_token") and (
+                session.get("status") in (401, 403)
+                or session.get("error") in ("FORBIDDEN", "Unauthorized")
+            ):
+                need(
+                    False,
+                    "Этот Azure Client ID ещё не одобрен Mojang для входа в Minecraft (нужна заявка Minecraft API Access)",
+                )
+            need(
+                session.get("access_token"),
+                "Minecraft Services не подтвердил доступ приложения.",
+            )
+            profile = msa.get_profile(session["access_token"])
+            need(
+                profile.get("id") and profile.get("name"),
+                "На этом аккаунте Microsoft не куплена лицензия Minecraft Java Edition.",
+            )
+            profile.update(
+                access_token=session["access_token"],
+                refresh_token=token.get("refresh_token", refresh),
+            )
+            return dict(
+                id=profile["id"],
+                name=profile["name"],
+                refresh=profile["refresh_token"],
+                token=profile["access_token"],
+                xuid=identity.get("xid", ""),
+            )
+        except requests.RequestException:
+            need(
+                False,
+                "Ошибка сети при подключении к Microsoft. Проверьте интернет и повторите попытку.",
+            )
+
     redirect = "http://localhost:38643/"
     ely_verifier = ""
     if not refresh:
@@ -155,28 +385,25 @@ def oauth(kind, refresh=""):
                     "Вернитесь в ShdwnCraft. Эту вкладку можно закрыть.".encode()
                 )
 
-        if ms:
-            url, _, verifier = msa.get_secure_login_data(client, redirect, state)
-        else:
-            ely_params = dict(
-                client_id=client,
-                redirect_uri=redirect,
-                scope="account_info offline_access",
-                response_type="code",
-                state=state,
-            )
-            if not secret:
-                ely_verifier = secrets.token_urlsafe(48)
-                challenge = (
-                    base64.urlsafe_b64encode(
-                        hashlib.sha256(ely_verifier.encode()).digest()
-                    )
-                    .rstrip(b"=")
-                    .decode()
+        ely_params = dict(
+            client_id=client,
+            redirect_uri=redirect,
+            scope="account_info offline_access",
+            response_type="code",
+            state=state,
+        )
+        if not secret:
+            ely_verifier = secrets.token_urlsafe(48)
+            challenge = (
+                base64.urlsafe_b64encode(
+                    hashlib.sha256(ely_verifier.encode()).digest()
                 )
-                ely_params["code_challenge"] = challenge
-                ely_params["code_challenge_method"] = "S256"
-            url = "https://account.ely.by/oauth2/v1?" + urlencode(ely_params)
+                .rstrip(b"=")
+                .decode()
+            )
+            ely_params["code_challenge"] = challenge
+            ely_params["code_challenge_method"] = "S256"
+        url = "https://account.ely.by/oauth2/v1?" + urlencode(ely_params)
         class ReuseHTTPServer(HTTPServer):
             allow_reuse_address = True
 
@@ -188,54 +415,6 @@ def oauth(kind, refresh=""):
             while not code and time.monotonic() < end:
                 server.handle_request()
         need(code and code[0], "Вход отменён или истекло время ожидания.")
-    if ms:
-        if refresh:
-            r = requests.post(
-                "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
-                data=dict(
-                    client_id=client,
-                    grant_type="refresh_token",
-                    scope="XboxLive.signin offline_access",
-                    refresh_token=refresh,
-                ),
-                timeout=25,
-            )
-            need(r.ok, "Повтори вход через Microsoft в разделе «Аккаунты».")
-            token = r.json()
-        else:
-            token = msa.get_authorization_token(
-                client, None, redirect, code[0], verifier
-            )
-        need(token.get("access_token"), "Не удалось завершить вход Microsoft.")
-        xbox = msa.authenticate_with_xbl(token["access_token"])
-        need(xbox.get("Token"), "Проверьте настройку профиля Xbox.")
-        xsts = msa.authenticate_with_xsts(xbox["Token"])
-        need(
-            xsts.get("Token"),
-            "Xbox не разрешил вход. Проверьте настройки аккаунта.",
-        )
-        identity = xsts["DisplayClaims"]["xui"][0]
-        session = msa.authenticate_with_minecraft(identity["uhs"], xsts["Token"])
-        need(
-            session.get("access_token"),
-            "Minecraft Services не подтвердил доступ приложения.",
-        )
-        profile = msa.get_profile(session["access_token"])
-        need(
-            profile.get("id") and profile.get("name"),
-            "Нужен игровой профиль Minecraft Java Edition.",
-        )
-        profile.update(
-            access_token=session["access_token"],
-            refresh_token=token.get("refresh_token", refresh),
-        )
-        return dict(
-            id=profile["id"],
-            name=profile["name"],
-            refresh=profile["refresh_token"],
-            token=profile["access_token"],
-            xuid=identity.get("xid", ""),
-        )
     args = dict(client_id=client)
     if secret:
         args["client_secret"] = secret
@@ -354,6 +533,36 @@ def loader_versions(d):
     return list(items)[:40]
 
 
+def redact_log(line, sensitive=()):
+    for secret in sensitive:
+        if not isinstance(secret, str) or len(secret) < 6:
+            continue
+        line = re.sub(re.escape(secret), "***", line, flags=re.I)
+        if re.fullmatch(r"[0-9a-f]{32}", secret, re.I):
+            line = re.sub(re.escape(str(uuid.UUID(secret))), "***", line, flags=re.I)
+    line = re.sub(r'(?i)(authorization["\']?\s*[:=]\s*)[^\r\n,}]+', r'\1***', line)
+    line = re.sub(r'(?i)(\bbearer\s+)\S+', r'\1***', line)
+    line = re.sub(r'(?i)((?:--)?(?:access[_-]?token|refresh[_-]?token|session[_-]?(?:id|uuid)|uuid|xuid|client_secret)["\']?(?:\s*[:=]\s*|\s+))(?:"[^"]*"|\S+)', r'\1***', line)
+    return line
+
+
+def redact_game_logs(directory, sensitive):
+    for name in ("latest.log", "debug.log"):
+        file = directory / name
+        if not file.is_file() or file.is_symlink():
+            continue
+        fd, temp = tempfile.mkstemp(prefix=".redacted-", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf8") as out, file.open(encoding="utf8", errors="replace") as source:
+                for line in source:
+                    out.write(redact_log(line, sensitive))
+            os.replace(temp, file)
+        except OSError:
+            pass
+        finally:
+            Path(temp).unlink(missing_ok=True)
+
+
 def _read_crash_tail(folder: Path) -> str:
     chunks = []
     for rel in ("logs/latest.log", "logs/launcher-launch.log"):
@@ -380,6 +589,12 @@ def _parse_jvm_args(raw: str, ram: int, memory_mode: str = "auto", java_major: i
             t = token.strip().strip('"')
             if not t or t.startswith("-Xmx"):
                 continue
+            if t.startswith("-Dlog4j2.formatMsgNoLookups=") or t == "-XX:+UseBASE64Intrinsics":
+                continue
+            # JVM options cannot replace the launcher-selected class or inject an agent/argument file.
+            need(re.fullmatch(r"(?:-D[^\s=]+(?:=.*)?|-X(?:X:[+-]?[\w]+(?:=.*)?|[ms][0-9]+[kKmMgG]|ss[0-9]+[kKmMgG]|log:[^\s]+)|--(?:add-opens|add-exports|add-modules|enable-native-access)=\S+|-(?:ea|da))", t)
+                 and not re.match(r"(?i)-D(?:java\.library\.path|java\.system\.class\.loader|log4j2?\.)|(?i:-XX:.*(?:OnError|HeapDumpPath|Path|Flags|Settings|CompileCommand))", t),
+                 "В аргументах Java указан неподдерживаемый параметр запуска.")
             user_tokens.append(t)
 
     has_gc_flag = any("Use" in t and "GC" in t for t in user_tokens)
@@ -403,57 +618,112 @@ def _parse_jvm_args(raw: str, ram: int, memory_mode: str = "auto", java_major: i
     return args
 
 
+def capture_after_exit(proc, root, folder):
+    """При закрытом лаунчере завершения игры дожидается игровой модуль."""
+    proc.wait()
+    shared = root / "shared" / "player-defaults"
+    for name in ("options.txt", "servers.dat"):
+        src = folder / name
+        tmp = shared / (name + "." + uuid.uuid4().hex + ".tmp")
+        try:
+            if not src.is_file() or src.is_symlink() or not 0 < src.stat().st_size <= 16777216:
+                continue
+            shared.mkdir(parents=True, exist_ok=True)
+            data = src.read_bytes()
+            if data:
+                tmp.write_bytes(data)
+                tmp.replace(shared / name)
+        except OSError:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def installer_java_options(flags):
+    os.environ["JAVA_TOOL_OPTIONS"] = " ".join(flags)
+    try:
+        yield
+    finally:
+        os.environ.pop("JAVA_TOOL_OPTIONS", None)
+
+
+def requires_legacy_java(version_id, data):
+    if data.get("type") in ("old_beta", "old_alpha"):
+        return True
+    release = re.fullmatch(r"1\.(\d+)(?:\.(\d+))?", version_id)
+    return bool(data.get("type") == "release" and release and
+                (int(release[1]), int(release[2] or 0)) < (7, 10))
+
+
+def prepare_legacy_assets(base, folder, data):
+    asset_id = data.get("assets")
+    if asset_id not in ("legacy", "pre-1.6"):
+        return None
+    assets = base / "assets"
+    index_file = assets / "indexes" / (asset_id + ".json")
+    if not index_file.is_file() and not data.get("assetIndex"):
+        return None
+    need(index_file.is_file(), "Нет списка ресурсов. Запустите проверку файлов сборки.")
+    index = json.loads(index_file.read_text(encoding="utf8"))
+    virtual = archive_target(assets, "virtual/" + asset_id)
+    resources = archive_target(folder, "resources")
+    targets = []
+    if index.get("virtual", asset_id == "legacy"):
+        targets.append(virtual)
+    if index.get("map_to_resources", asset_id == "pre-1.6"):
+        targets.append(resources)
+    for target in targets:
+        target.mkdir(parents=True, exist_ok=True)
+        for name, entry in index["objects"].items():
+            digest = entry["hash"]
+            need(re.fullmatch(r"[a-f0-9]{40}", digest), "Неверный хеш ресурса Minecraft.")
+            source = archive_target(assets, f"objects/{digest[:2]}/{digest}")
+            need(source.is_file(), "Не все ресурсы Minecraft на месте. Запустите проверку файлов сборки.")
+            destination = archive_target(target, name)
+            if destination.is_file() and destination.stat().st_size == source.stat().st_size:
+                continue
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            temp = destination.with_name(".asset-" + uuid.uuid4().hex + ".tmp")
+            try:
+                shutil.copyfile(source, temp)
+                temp.replace(destination)
+            finally:
+                temp.unlink(missing_ok=True)
+    return targets[0] if targets else None
+
+
 def game(d):
     p = d["pack"]
+    for key in list(os.environ):
+        if key.upper() in JVM_ENV:
+            del os.environ[key]
     root = Path(d["root"])
     base = root / "game"
-    folder = root / "instances" / p["id"]
+    folder = root / "instances" / (p.get("dir") or p["id"])
     folder.mkdir(exist_ok=True, parents=True)
     v = p["mc"]
+    need(re.fullmatch(r"[a-z0-9][a-z0-9+_. -]{0,90}", v, re.I) and
+         not v.endswith((" ", ".")) and ".." not in v, "Недопустимая версия Minecraft.")
+    client_json = base / "versions" / v / (v + ".json")
+    client_data = json.loads(client_json.read_text(encoding="utf8")) if client_json.is_file() else {}
+    asset_id = client_data.get("assets")
+    legacy_assets_missing = (asset_id in ("legacy", "pre-1.6") and client_data.get("assetIndex") and
+                             not (base / "assets" / "indexes" / (asset_id + ".json")).is_file())
     loader = p["loader"]
     marker = root / "installs" / (p["id"] + ".json")
     spec = [v, loader, p["build"]]
     info = json.loads(marker.read_text(encoding="utf8")) if marker.exists() else {}
     ready = (
         info.get("spec") == spec
+        and not legacy_assets_missing
         and (base / "versions" / v / (v + ".jar")).is_file()
         and (base / "versions" / info.get("version", "") / (info.get("version", "") + ".json")).is_file()
     )
-    last = [0.0]
-    mx = [0]
-    status_label = ["Подготовка файлов…"]
-
-    def set_status(text):
-        next_label = _translate_status(text, status_label[0])
-        now = time.monotonic()
-        if next_label != status_label[0] or now - last[0] > 0.35:
-            status_label[0] = next_label
-            progress(status_label[0], stage="install", current=0, total=mx[0] or None)
-            last[0] = now
-
-    def report(i):
-        now = time.monotonic()
-        if now - last[0] > 0.35 or (mx[0] and i >= mx[0]):
-            pct = round(min(100, (i * 100 / mx[0])), 1) if mx[0] else None
-            msg = f"{status_label[0]} ({i} / {mx[0]})" if mx[0] else f"{status_label[0]} ({i})"
-            progress(
-                msg,
-                stage="install",
-                current=i,
-                total=mx[0] or None,
-                percent=pct,
-            )
-            last[0] = now
-
-    cb = {
-        "setStatus": set_status,
-        "setMax": lambda x: mx.__setitem__(0, int(x or 0)),
-        "setProgress": report,
-    }
     install = not ready or d["cmd"] == "repair"
     if install:
         progress(f"Проверка Minecraft {v} и Java…", stage="install")
-        if not (base / "versions" / v / (v + ".json")).exists():
+        cb = install_progress_callbacks("install", "Загрузка файлов игры…")
+        if not client_json.is_file():
             r = requests.get(
                 "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
                 timeout=30,
@@ -463,7 +733,7 @@ def game(d):
                 (
                     x
                     for x in r.json()["versions"]
-                    if x["id"] == v and x["type"] in ["release", "snapshot"]
+                    if x["id"] == v and x["type"] in ("release", "snapshot", "old_beta", "old_alpha")
                 ),
                 None,
             )
@@ -477,38 +747,29 @@ def game(d):
             (base / "versions" / v / (v + ".jar")).is_file(),
             "Загрузка клиента не завершена. Повторите проверку.",
         )
-    runtime = mc.runtime.get_version_runtime_information(v, str(base)) or {
-        "name": "jre-legacy",
-        "javaMajorVersion": 8,
-    }
-    java = p["java"] or mc.runtime.get_executable_path(runtime["name"], str(base))
-    if not java:
-        progress(
-            f"Загрузка Java {runtime.get('javaMajorVersion', '')} от Mojang…",
-            stage="java",
-        )
-        mc.runtime.install_jvm_runtime(runtime["name"], str(base), callback=cb)
-        java = mc.runtime.get_executable_path(runtime["name"], str(base))
-    need(
-        java and Path(java).is_file(),
-        "Java не найдена. Укажите java.exe в настройках сборки.",
-    )
-    detected_java_major = int(runtime.get("javaMajorVersion") or 21)
-    if p["java"]:
-        s = subprocess.run(
-            [java, "-version"], capture_output=True, timeout=15
-        ).stderr.decode(errors="ignore")
-        major = re.search(r'version "(?:1\.)?(\d+)', s)
-        need(
-            major and int(major[1]) >= runtime["javaMajorVersion"],
-            "Нужна Java " + str(runtime["javaMajorVersion"]) + " или новее.",
-        )
-        detected_java_major = int(major[1])
+        client_data = json.loads(client_json.read_text(encoding="utf8"))
+    java_info = client_data.get("javaVersion") or {}
+    required = 8 if requires_legacy_java(v, client_data) else int(java_info.get("majorVersion") or 8)
+    try:
+        if p["java"]:
+            java = Path(p["java"]).resolve()
+            need(java.is_file() and java.name.lower() in ("java.exe", "javaw.exe"),
+                 "Выберите java.exe или javaw.exe.")
+            version_info, vendor = probe_java(java)
+        else:
+            java, version_info, vendor = secure_java(required, base, progress)
+    except (ValueError, subprocess.TimeoutExpired) as error:
+        raise Problem(str(error)) from error
+    detected_java_major = version_info[0]
+    need(detected_java_major >= required, f"Нужна Java {required} или новее.")
+    security_flags = java_security_flags(java, version_info, vendor)
     if install:
         version = v
         build = ""
         if loader != "vanilla":
-            progress("Установка " + loader + "…", stage="loader")
+            label = "Установка " + loader + "…"
+            progress(label, stage="loader")
+            cb = install_progress_callbacks("loader", label)
             if loader == "neoforge":
                 nf_versions = neoforge_loader_versions(v)
                 need(
@@ -521,7 +782,7 @@ def game(d):
                     f"Выбранная версия NeoForge ({build}) не подходит для Minecraft {v}.",
                 )
                 mod = mc.mod_loader.get_mod_loader("neoforge")
-                with installer_output():
+                with installer_output(), installer_java_options(security_flags):
                     if mod.is_minecraft_version_supported(v):
                         version = mod.install(
                             v, str(base), loader_version=build, callback=cb, java=str(java)
@@ -530,18 +791,32 @@ def game(d):
                         import tempfile
                         lp = base / "launcher_profiles.json"
                         if not lp.exists():
-                            lp.write_text(json.dumps({"profiles": {}}), encoding="utf8")
+                            draft = lp.with_suffix(".json.tmp")
+                            draft.write_text(json.dumps({"profiles": {}}), encoding="utf8")
+                            draft.replace(lp)
                         inst_url = f"https://maven.neoforged.net/releases/net/neoforged/neoforge/{build}/neoforge-{build}-installer.jar"
                         with tempfile.TemporaryDirectory(prefix="shd-nf-") as nf_tmp:
                             inst_jar = Path(nf_tmp) / "neoforge-installer.jar"
                             r_inst = requests.get(inst_url, timeout=45, stream=True)
                             r_inst.raise_for_status()
+                            total = int(r_inst.headers.get("Content-Length") or 0)
+                            last_report = 0
                             with inst_jar.open("wb") as fout:
                                 for chunk in r_inst.iter_content(131072):
-                                    if chunk:
-                                        fout.write(chunk)
+                                    if not chunk:
+                                        continue
+                                    fout.write(chunk)
+                                    now = time.monotonic()
+                                    received = fout.tell()
+                                    if now - last_report >= .18 or received == total:
+                                        progress("Загрузка установщика NeoForge…", stage="loader",
+                                                 unit="bytes", current=received, total=total or None,
+                                                 percent=min(100, received * 100 / total) if total else None)
+                                        last_report = now
+                            progress("Установка NeoForge…", stage="loader")
                             subprocess.run(
-                                [str(java), "-jar", str(inst_jar), "--install-client", str(base)],
+                                [str(java), *security_flags, "-jar", str(inst_jar), "--install-client", str(base)],
+                                shell=False, env=java_environment(),
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE,
                                 cwd=nf_tmp,
@@ -560,7 +835,7 @@ def game(d):
                     build in mod.get_loader_versions(v, False),
                     "Нет совместимой версии " + loader + " для " + v,
                 )
-                with installer_output():
+                with installer_output(), installer_java_options(security_flags):
                     version = mod.install(
                         v, str(base), loader_version=build, callback=cb, java=str(java)
                     )
@@ -573,6 +848,7 @@ def game(d):
         temp.replace(marker)
     else:
         version = info["version"]
+    legacy_assets = prepare_legacy_assets(base, folder, client_data)
     if d["cmd"] == "repair":
         return "Проверка файлов завершена"
     user = d["user"]
@@ -587,18 +863,14 @@ def game(d):
             "Профиль изменился. Войдите снова.",
         )
         event(rotate=ident["refresh"])
+    user_jvm_args = _parse_jvm_args(p.get("jvmArgs", ""), d["ram"], str(d.get("memoryMode") or "auto"), detected_java_major)
     options = {
         "username": ident["name"],
         "uuid": ident["id"],
         "token": ident["token"],
         "gameDirectory": str(folder),
         "executablePath": str(java),
-        "jvmArguments": _parse_jvm_args(
-            p.get("jvmArgs", ""),
-            d["ram"],
-            str(d.get("memoryMode") or "auto"),
-            detected_java_major,
-        ),
+        "jvmArguments": user_jvm_args + [flag for flag in security_flags if flag not in user_jvm_args],
         "launcherName": "ShdwnCraft",
         "launcherVersion": d.get("launcherVersion", LAUNCHER_VERSION),
         "enableLoggingConfig": True,
@@ -615,57 +887,47 @@ def game(d):
     if kind == "Ely.by":
         options["token"] = "0"
     cmd = mc.command.get_minecraft_command(version, str(base), options)
-    client = os.getenv("SHD_MSA_ID", "") if kind == "Microsoft" else ""
+    client = ms_client_id() if kind == "Microsoft" else ""
     cmd = [
         {"${clientid}": client, "${auth_xuid}": str(ident.get("xuid", ""))}.get(x, x)
         for x in cmd
     ]
+    if legacy_assets and "minecraftArguments" in client_data:
+        # Библиотека подставляет legacy для всех шаблонов ${game_assets}.
+        library_assets = str(base / "assets" / "virtual" / "legacy")
+        cmd = [str(legacy_assets) if value == library_assets else value for value in cmd]
     progress("Запуск · " + p["name"], stage="launch")
-    clean = {k: v for k, v in os.environ.items() if not k.upper().startswith("SHD_")}
+    clean = java_environment()
     log_dir = folder / "logs"
     log_dir.mkdir(exist_ok=True, parents=True)
     launch_log = log_dir / "launcher-launch.log"
-    if d.get("detach"):
-        flags = 0
-        if sys.platform == "win32":
-            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
-                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-            )
-        log_f = launch_log.open("w", encoding="utf8", errors="replace")
-        subprocess.Popen(
-            cmd,
-            cwd=str(folder),
-            env=clean,
-            stdin=subprocess.DEVNULL,
-            stdout=log_f,
-            stderr=subprocess.STDOUT,
-            creationflags=flags,
-            close_fds=True,
-        )
-        event(playing=True)
-        return "Игра запущена"
+    detach = bool(d.get("detach"))
+    flags = 0
+    if detach and sys.platform == "win32":
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    sensitive = (ident.get("token"), ident.get("refresh"), d.get("refresh"), ident.get("id"), ident.get("xuid"))
     with launch_log.open("w", encoding="utf8", errors="replace") as log_file:
         with subprocess.Popen(
-            cmd,
-            cwd=str(folder),
-            env=clean,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf8",
-            errors="replace",
-            bufsize=1,
+            cmd, cwd=str(folder), env=clean, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace", bufsize=1,
+            creationflags=flags, shell=False,
         ) as proc:
             event(playing=True)
+            if detach:
+                event(result="Игра запущена")
             if proc.stdout:
                 for raw_line in proc.stdout:
-                    log_file.write(raw_line)
+                    cleaned = redact_log(raw_line, sensitive)
+                    log_file.write(cleaned)
                     log_file.flush()
-                    cleaned = raw_line.rstrip("\r\n")
-                    if cleaned:
-                        event(console=cleaned[:1000])
+                    if cleaned.strip() and not detach:
+                        event(console=cleaned.rstrip("\r\n")[:1000])
             rc = proc.wait()
+            if d.get("rememberPlayerDefaults") and detach:
+                capture_after_exit(proc, root, folder)
+    redact_game_logs(log_dir, sensitive)
+    if detach:
+        return "Игра закрыта"
     if rc != 0:
         event(crash={"exitCode": rc, "log": _read_crash_tail(folder)})
     need(
@@ -694,8 +956,8 @@ def main(d):
 if __name__ == "__main__":
     try:
         event(result=main(json.loads(sys.stdin.buffer.readline())))
-    except Problem as e:
-        event(error=str(e))
+    except (Problem, ValueError) as e:
+        event(error=redact_log(str(e)))
     except requests.Timeout:
         event(error="Сервер не ответил вовремя. Повторите операцию.")
     except requests.RequestException:

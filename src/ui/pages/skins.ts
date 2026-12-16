@@ -1,14 +1,25 @@
 import { SkinViewer, WalkingAnimation } from "skinview3d";
 import { MOUSE, Raycaster, Vector2, type Mesh, type Object3D } from "three";
 import { uvToSkinPixel } from "../skin-uv";
-import { Button, Card, Dropdown, esc } from "../components";
+import { AvatarHead, Button, Card, esc } from "../components";
+import { setButtonLoading } from "../loading";
+import { syncTabPills } from "../motion";
 import { icon } from "../icons";
 import { currentUser, store } from "../store";
 
+const skinTemplateUrl = (name: "steve" | "alex" | "herobrine") =>
+  new URL(`../../../assets/skins/${name}.png`, import.meta.url).href;
+
+const SKIN_TEMPLATES = {
+  steve: skinTemplateUrl("steve"),
+  alex: skinTemplateUrl("alex"),
+  herobrine: skinTemplateUrl("herobrine"),
+} as const;
+
 let skinBaseData: ImageData | undefined;
 let skinOverlayData: ImageData | undefined;
-let history: { base: ImageData; over: ImageData }[] = [];
-let redoStack: { base: ImageData; over: ImageData }[] = [];
+let history: { base: ImageData; over: ImageData; slim: boolean }[] = [];
+let redoStack: { base: ImageData; over: ImageData; slim: boolean }[] = [];
 let toolMode: "brush" | "erase" | "fill" | "dropper" = "brush";
 let activeLayer: "base" | "overlay" = "base";
 let mode3d: "rotate" | "paint" = "paint";
@@ -47,9 +58,7 @@ export function renderWardrobeListHtml(): string {
     ${list
       .map(
         (w) => `<div class="item-row wardrobe-item" data-wardrobe-id="${esc(w.id)}">
-          <span class="avatar-wrap" style="width:32px;height:32px">
-            <img class="avatar-head-img" src="${esc(w.headUrl || w.url)}" alt="${esc(w.name)}">
-          </span>
+          ${AvatarHead({ name: w.name, headUrl: w.headUrl }, 32)}
           <div class="grow" style="min-width:0">
             <div style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(w.name)}</div>
             <small>${w.slim ? "Тонкие руки" : "Обычные руки"}</small>
@@ -83,7 +92,9 @@ export function renderSkins(): string {
           ${Button({ cmd: "redo", label: "Вперёд", ico: "Redo2", title: "Повторить (Ctrl+Y)" })}
         </div>
         <div class="split">
-          <div style="width:86px">${Dropdown("brush-size", { "1": "1 px", "2": "2 px", "3": "3 px" }, "1", "", "Размер кисти")}</div>
+          <div class="brush-sizes" role="group" aria-label="Размер кисти">
+            ${[1,2,3,4].map(size => `<label><input type="radio" name="brush-size" value="${size}" ${size === 1 ? "checked" : ""}><span>${size}px</span></label>`).join("")}
+          </div>
           <label class="row" style="gap:6px;cursor:pointer"><input id="sym-x" type="checkbox" class="ui-switch"> <small>Симметрия</small></label>
         </div>
         <div class="split">
@@ -113,14 +124,14 @@ export function renderSkins(): string {
         </div>
         <div class="stack" style="gap:6px;padding-top:4px;border-top:1px solid var(--border)">
           <small>Шаблоны</small>
-          <div class="row" style="gap:5px">
+          <div class="skin-presets">
             ${Button({ cmd: "skinPreset:steve", label: "Стив", variant: "ghost" })}
-            ${u?.skinUrl ? Button({ cmd: "skinPreset:profile", label: "Мой скин", variant: "ghost" }) : ""}
-            ${Button({ cmd: "skinPreset:shadow", label: "Обсидиан", variant: "ghost" })}
-            ${Button({ cmd: "skinPreset:ranger", label: "Рейнджер", variant: "ghost" })}
+            ${Button({ cmd: "skinPreset:profile", label: "Мой скин", variant: "ghost", disabled: !u?.skinUrl })}
+            ${Button({ cmd: "skinPreset:alex", label: "Алекс", variant: "ghost" })}
+            ${Button({ cmd: "skinPreset:herobrine", label: "Херобрин", variant: "ghost" })}
           </div>
         </div>
-        <div class="row" style="gap:6px;margin-top:auto">
+        <div class="skin-files">
           ${Button({ cmd: "importSkinBtn", label: "Импорт", ico: "FolderOpen", extraClass: "grow" })}
           <input id="png" type="file" accept="image/png" hidden>
           ${Button({ cmd: "skin", label: "Экспорт", ico: "Save", variant: "primary", extraClass: "grow" })}
@@ -130,26 +141,24 @@ export function renderSkins(): string {
 
     ${Card(`
       <div class="stack skin-stage-card">
-        <div class="split">
+        <div class="skin-toolbar">
           <div class="ui-tabs" role="group" aria-label="Вид редактора">
-            <button type="button" data-view-mode="3d" class="ui-tab ${viewMode === "3d" ? "is-active" : ""}">3D-редактор</button>
-            <button type="button" data-view-mode="2d" class="ui-tab ${viewMode === "2d" ? "is-active" : ""}">Плоский вид</button>
-            <button type="button" data-view-mode="both" class="ui-tab ${viewMode === "both" ? "is-active" : ""}">Оба экрана</button>
+            <button type="button" data-view-mode="3d" class="ui-tab ${viewMode === "3d" ? "is-active" : ""}">3D</button>
+            <button type="button" data-view-mode="2d" class="ui-tab ${viewMode === "2d" ? "is-active" : ""}">Плоский</button>
+            <button type="button" data-view-mode="both" class="ui-tab ${viewMode === "both" ? "is-active" : ""}">Оба</button>
           </div>
-          <div class="row" style="gap:8px">
-            <div class="ui-tabs" role="group" aria-label="Слой">
-              <button type="button" data-layer="base" class="ui-tab is-active">Основной слой</button>
+          <div class="ui-tabs" role="group" aria-label="Слой">
+              <button type="button" data-layer="base" class="ui-tab is-active">Основной</button>
               <button type="button" data-layer="overlay" class="ui-tab">Внешний слой</button>
             </div>
-            <span class="tag" id="coords">64 × 64</span>
-          </div>
+          <span class="tag" id="coords">64 × 64</span>
         </div>
 
         <div class="skin-stage-wrap view-${esc(viewMode)}">
           <div class="skin-3d-pane" ${viewMode === "2d" ? "hidden" : ""}>
-            <div class="split">
-              <div class="row" style="gap:5px">
-                <small style="margin-right:2px">Части:</small>
+            <div class="skin-toolbar">
+              <div class="skin-controls">
+                <small>Части:</small>
                 <button type="button" data-body-part="head" class="ui-btn part-chip ${hidden.head ? "" : "is-active"}" title="Показать/скрыть голову">Голова</button>
                 <button type="button" data-body-part="body" class="ui-btn part-chip ${hidden.body ? "" : "is-active"}" title="Показать/скрыть тело">Тело</button>
                 <button type="button" data-body-part="arms" class="ui-btn part-chip ${hidden.arms ? "" : "is-active"}" title="Показать/скрыть руки">Руки</button>
@@ -161,16 +170,18 @@ export function renderSkins(): string {
               </div>
             </div>
             <div class="model-box is-paint" id="model-box">
+              ${store.state.lowSpec ? "" : `<div class="skin-sparks" aria-hidden="true">${Array.from({length:22}, (_,i) =>
+                `<i style="left:${(i*37+3)%98}%;--alpha:${0.18+i%5*0.09};animation-duration:${8+i%7}s;animation-delay:-${i*2.73}s"></i>`).join("")}</div>`}
               <canvas id="model"></canvas>
             </div>
-            <div class="split">
-              <div class="row" style="gap:6px">
+            <div class="skin-toolbar skin-camera">
+              <div class="skin-controls">
                 ${Button({ cmd: "cam:front", label: "Спереди" })}
                 ${Button({ cmd: "cam:side", label: "Сбоку" })}
                 ${Button({ cmd: "cam:back", label: "Сзади" })}
                 ${Button({ cmd: "cam:reset", label: "Сброс", variant: "ghost" })}
               </div>
-              <div class="row" style="gap:10px">
+              <div class="skin-controls">
                 <label class="row" style="gap:6px;cursor:pointer"><input id="walk-toggle" type="checkbox" class="ui-switch"> <small>Ходьба</small></label>
                 <div class="ui-tabs" role="group" aria-label="Толщина рук">
                   <button type="button" data-arm-model="classic" class="ui-tab ${!slimModel ? "is-active" : ""}">Обычные руки</button>
@@ -198,90 +209,19 @@ export function renderSkins(): string {
       <div class="stack" style="gap:10px">
         <div class="split">
           <div class="row" style="gap:6px">${icon("Shirt", 16)}<h3>Гардероб</h3></div>
-          <span class="tag">${store.wardrobe.length}</span>
+          <span class="tag" id="wardrobe-count">${store.wardrobe.length}</span>
         </div>
         <div class="stack" style="gap:6px">
           ${Button({ cmd: "saveToWardrobe", label: "Сохранить текущий", ico: "Save", variant: "primary" })}
-          ${Button({ cmd: "addToWardrobeModal", label: "Добавить скин", ico: "Plus" })}
+          ${Button({ cmd: "addToWardrobeModal", label: "Добавить по нику", ico: "Plus" })}
         </div>
+        <button class="skin-drop" type="button" data-cmd="wardrobeAddFileBtn">${icon("FolderOpen", 18)}Перетащите PNG или выберите файл</button>
         <div id="wardrobe-drop-zone" class="stack" style="gap:8px">
           ${renderWardrobeListHtml()}
         </div>
-        <small>Перетащите PNG-файл в окно или загрузите скин по нику игрока.</small>
       </div>
     `)}
   </div>`;
-}
-
-function drawStevePreset(
-  baseCtx: CanvasRenderingContext2D,
-  overCtx: CanvasRenderingContext2D,
-) {
-  baseCtx.clearRect(0, 0, 64, 64);
-  overCtx.clearRect(0, 0, 64, 64);
-  const rect = (x: number, y: number, w: number, h: number, c: string) => {
-    baseCtx.fillStyle = c;
-    baseCtx.fillRect(x, y, w, h);
-  };
-  rect(0, 0, 32, 16, "#2f2116");
-  rect(8, 10, 8, 6, "#b88a68");
-  rect(8, 10, 1, 1, "#2f2116");
-  rect(15, 10, 1, 1, "#2f2116");
-  rect(9, 12, 1, 1, "#ffffff");
-  rect(10, 12, 1, 1, "#49428b");
-  rect(13, 12, 1, 1, "#49428b");
-  rect(14, 12, 1, 1, "#ffffff");
-  rect(11, 13, 2, 1, "#8f5f42");
-  rect(10, 14, 1, 2, "#462f1e");
-  rect(11, 14, 2, 1, "#784f39");
-  rect(13, 14, 1, 2, "#462f1e");
-  rect(11, 15, 2, 1, "#462f1e");
-  rect(16, 16, 24, 16, "#00a8a8");
-  rect(22, 20, 4, 2, "#b88a68");
-  rect(40, 16, 16, 16, "#b88a68");
-  rect(40, 16, 16, 6, "#00a8a8");
-  rect(32, 48, 16, 16, "#b88a68");
-  rect(32, 48, 16, 6, "#00a8a8");
-  rect(0, 16, 16, 16, "#3c44aa");
-  rect(0, 30, 16, 2, "#525252");
-  rect(16, 48, 16, 16, "#3c44aa");
-  rect(16, 62, 16, 2, "#525252");
-}
-
-function drawPreset(
-  baseCtx: CanvasRenderingContext2D,
-  overCtx: CanvasRenderingContext2D,
-  preset: "steve" | "shadow" | "ranger" | "classic",
-) {
-  if (preset === "steve") {
-    drawStevePreset(baseCtx, overCtx);
-    return;
-  }
-  baseCtx.clearRect(0, 0, 64, 64);
-  overCtx.clearRect(0, 0, 64, 64);
-  const palettes = {
-    shadow: { hair: "#24193f", body: "#1d2033", accent: "#9d7bff", eye: "#44e2ed", skin: "#d9b2a1" },
-    ranger: { hair: "#3d281e", body: "#18363e", accent: "#44e2ed", eye: "#5be0a8", skin: "#e5bfa6" },
-    classic: { hair: "#4a2c18", body: "#2b528c", accent: "#47a3c9", eye: "#3b2c68", skin: "#dfba9f" },
-  }[preset];
-
-  for (const [x, y, w, h, color] of [
-    [0, 0, 32, 16, palettes.hair],
-    [0, 16, 56, 16, palettes.body],
-    [16, 48, 32, 16, palettes.body],
-    [8, 9, 8, 7, palettes.skin],
-    [9, 11, 2, 1, palettes.eye],
-    [13, 11, 2, 1, palettes.eye],
-    [20, 21, 8, 2, palettes.accent],
-    [22, 23, 2, 4, palettes.accent],
-  ] as const) {
-    baseCtx.fillStyle = color;
-    baseCtx.fillRect(x, y, w, h);
-  }
-  if (preset === "shadow") {
-    overCtx.fillStyle = "#9d7bff88";
-    overCtx.fillRect(40, 8, 8, 2);
-  }
 }
 
 function applySkinImage(
@@ -313,9 +253,11 @@ export function mountSkinStudio(
   profileSkinUrl = "",
   profileId = "",
   defaultSteveUrl = "",
-  resolveDefaultSteve?: () => Promise<string>,
+  _resolveDefaultSteve?: () => Promise<string>,
 ): void {
-  const c = document.querySelector<HTMLCanvasElement>("#paint")!;
+  const canvas = document.querySelector<HTMLCanvasElement>("#paint");
+  if (!canvas?.isConnected) return;
+  const c: HTMLCanvasElement = canvas;
   const ctx = c.getContext("2d", { willReadFrequently: true })!;
   const baseCanvas = document.createElement("canvas");
   baseCanvas.width = 64;
@@ -333,8 +275,16 @@ export function mountSkinStudio(
   toolMode = "brush";
   activeLayer = "base";
   mode3d = "paint";
-  let cachedSteveUrl = defaultSteveUrl;
   let loadSeq = 0;
+
+  function setArmModel(slim: boolean) {
+    slimModel = slim;
+    document
+      .querySelectorAll<HTMLElement>("[data-arm-model]")
+      .forEach((b) => b.classList.toggle("is-active", (b.dataset.armModel === "slim") === slimModel));
+    const pane = document.querySelector<HTMLElement>(".skin-3d-pane");
+    if (pane) syncTabPills(pane);
+  }
 
   const skinSig = `${profileId}|${profileSkinUrl || defaultSteveUrl}`;
   const shouldAutoLoadProfile = !userEdited && skinSig !== lastLoadedSkinSig;
@@ -343,7 +293,6 @@ export function mountSkinStudio(
     baseCtx.putImageData(skinBaseData, 0, 0);
     overCtx.putImageData(skinOverlayData, 0, 0);
   } else {
-    drawPreset(baseCtx, overCtx, "steve");
     lastLoadedSkinSig = skinSig;
   }
 
@@ -395,6 +344,7 @@ export function mountSkinStudio(
       skin: mergeCanvas,
       model: slimModel ? "slim" : "default",
     });
+    viewer.background = null;
     viewer.controls.enableZoom = true;
     viewer.playerObject.rotation.y = -0.35;
     applyBodyPartVisibility();
@@ -442,12 +392,12 @@ export function mountSkinStudio(
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
-      if (seq !== loadSeq || img.naturalWidth < 64) return;
+      if (!c.isConnected || seq !== loadSeq || img.naturalWidth < 64) return;
       applySkinImage(img, baseCtx, overCtx);
       sync();
     };
     img.onerror = () => {
-      if (seq !== loadSeq) return;
+      if (!c.isConnected || seq !== loadSeq) return;
       onError("Не удалось загрузить текстуру скина");
     };
     img.src = url;
@@ -459,29 +409,13 @@ export function mountSkinStudio(
     loadUrlIntoStudio(url, seq);
   };
 
-  function loadOfficialSteve(markEdited: boolean) {
-    const seq = ++loadSeq;
-    if (cachedSteveUrl) {
-      loadUrlIntoStudio(cachedSteveUrl, seq);
-      return;
-    }
-    drawPreset(baseCtx, overCtx, "steve");
-    sync();
-    if (!resolveDefaultSteve) return;
-    void resolveDefaultSteve()
-      .then((url) => {
-        if (!url || seq !== loadSeq) return;
-        cachedSteveUrl = url;
-        if (markEdited || !userEdited) {
-          loadUrlIntoStudio(url, seq);
-        }
-      })
-      .catch(() => {});
-  }
-
   if (shouldAutoLoadProfile) {
-    if (profileSkinUrl) loadUrlIntoStudio(profileSkinUrl);
-    else loadOfficialSteve(false);
+    if (profileSkinUrl) {
+      loadUrlIntoStudio(profileSkinUrl);
+    } else {
+      setArmModel(false);
+      loadUrlIntoStudio(SKIN_TEMPLATES.steve);
+    }
   }
 
   function push() {
@@ -490,6 +424,7 @@ export function mountSkinStudio(
     history.push({
       base: baseCtx.getImageData(0, 0, 64, 64),
       over: overCtx.getImageData(0, 0, 64, 64),
+      slim: slimModel,
     });
     if (history.length > 32) history.shift();
     redoStack = [];
@@ -540,21 +475,22 @@ export function mountSkinStudio(
 
   function applyPixel(x: number, y: number, allowMirror = true) {
     const sz = Number(
-      document.querySelector<HTMLSelectElement>("#brush-size")?.value || 1,
+      document.querySelector<HTMLInputElement>("input[name=brush-size]:checked")?.value || 1,
     );
     const sym = allowMirror && document.querySelector<HTMLInputElement>("#sym-x")?.checked;
     const ink = document.querySelector<HTMLInputElement>("#ink")?.value || "#9d7bff";
     const targetCtx = curCtx();
     const drawAt = (px: number, py: number) => {
-      if (px < 0 || py < 0 || px >= 64 || py >= 64) return;
       if (toolMode === "erase") targetCtx.clearRect(px, py, sz, sz);
       else {
         targetCtx.fillStyle = ink;
         targetCtx.fillRect(px, py, sz, sz);
       }
     };
-    drawAt(x, y);
-    if (sym) drawAt(63 - x - (sz - 1), y);
+    const left = x - Math.floor(sz / 2);
+    const top = y - Math.floor(sz / 2);
+    drawAt(left, top);
+    if (sym) drawAt(64 - left - sz, top);
   }
 
   function applyToolAt(
@@ -718,10 +654,7 @@ export function mountSkinStudio(
   document.querySelectorAll<HTMLElement>("[data-arm-model]").forEach((btn) => {
     btn.onclick = (e) => {
       e.stopPropagation();
-      slimModel = btn.dataset.armModel === "slim";
-      document
-        .querySelectorAll<HTMLElement>("[data-arm-model]")
-        .forEach((b) => b.classList.toggle("is-active", (b.dataset.armModel === "slim") === slimModel));
+      setArmModel(btn.dataset.armModel === "slim");
       sync();
     };
   });
@@ -776,16 +709,23 @@ export function mountSkinStudio(
     };
   });
 
-  document.querySelector<HTMLElement>("[data-cmd=importSkinBtn]")!.onclick = () =>
-    document.querySelector<HTMLInputElement>("#png")!.click();
+  const importBtn = document.querySelector<HTMLElement>("[data-cmd=importSkinBtn]");
+  if (importBtn) {
+    importBtn.onclick = () => document.querySelector<HTMLInputElement>("#png")!.click();
+  }
 
   document.querySelector<HTMLInputElement>("#png")!.onchange = async (e) => {
     const file = (e.target as HTMLInputElement).files?.[0];
     if (!file) return;
+    setButtonLoading(importBtn, true, { text: "Импорт…" });
     try {
       if (file.size > 1e6 || file.type !== "image/png") throw Error();
       const img = await createImageBitmap(file);
-      if (img.width !== 64 || (img.height !== 64 && img.height !== 32)) throw Error();
+      if (!c.isConnected) { img.close(); return; }
+      if (img.width !== 64 || (img.height !== 64 && img.height !== 32)) {
+        img.close();
+        throw Error();
+      }
       push();
       baseCtx.clearRect(0, 0, 64, 64);
       overCtx.clearRect(0, 0, 64, 64);
@@ -793,7 +733,9 @@ export function mountSkinStudio(
       img.close();
       sync();
     } catch {
-      onError("Выберите PNG-скин размером 64 × 64 (или 64 × 32) пикселя.");
+      if (c.isConnected) onError("Выберите PNG-скин размером 64 × 64 (или 64 × 32) пикселя.");
+    } finally {
+      setButtonLoading(importBtn, false);
     }
   };
 
@@ -819,9 +761,11 @@ export function mountSkinStudio(
       redoStack.push({
         base: baseCtx.getImageData(0, 0, 64, 64),
         over: overCtx.getImageData(0, 0, 64, 64),
+        slim: slimModel,
       });
       baseCtx.putImageData(prev.base, 0, 0);
       overCtx.putImageData(prev.over, 0, 0);
+      setArmModel(prev.slim);
       sync();
     }
   };
@@ -832,9 +776,11 @@ export function mountSkinStudio(
       history.push({
         base: baseCtx.getImageData(0, 0, 64, 64),
         over: overCtx.getImageData(0, 0, 64, 64),
+        slim: slimModel,
       });
       baseCtx.putImageData(next.base, 0, 0);
       overCtx.putImageData(next.over, 0, 0);
+      setArmModel(next.slim);
       sync();
     }
   };
@@ -890,22 +836,18 @@ export function mountSkinStudio(
     .forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
-        push();
         const kind = btn.dataset.cmd!.split(":")[1];
-        if (kind === "profile" && profileSkinUrl) {
-          loadUrlIntoStudio(profileSkinUrl);
+        if (kind === "profile") {
+          if (!profileSkinUrl) return;
+          push();
+          loadUrlIntoStudio(profileSkinUrl, loadSeq);
           return;
         }
-        if (kind === "steve") {
-          loadOfficialSteve(true);
-          return;
+        if (kind === "steve" || kind === "alex" || kind === "herobrine") {
+          push();
+          setArmModel(kind === "alex");
+          loadUrlIntoStudio(SKIN_TEMPLATES[kind], loadSeq);
         }
-        drawPreset(
-          baseCtx,
-          overCtx,
-          kind as "steve" | "shadow" | "ranger" | "classic",
-        );
-        sync();
       };
     });
 
