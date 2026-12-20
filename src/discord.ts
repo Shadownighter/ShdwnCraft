@@ -3,9 +3,23 @@ import { randomUUID } from "node:crypto";
 
 export type DiscordActivity = {
   details: string;
-  state: string;
+  state?: string;
   startTimestamp?: number;
+  largeImageKey?: string;
+  largeImageText?: string;
+  smallImageKey?: string;
+  smallImageText?: string;
 };
+
+function publicCover(value?: string): string | undefined {
+  if (!value?.startsWith("https://") || value.length > 300) return;
+  try {
+    const url = new URL(value);
+    if (!url.username && !url.password && url.hostname.includes(".") &&
+        !net.isIP(url.hostname) && !/\.(?:local|localhost|internal)$/i.test(url.hostname))
+      return value;
+  } catch { /* Используем логотип. */ }
+}
 
 /**
  * Кодирует пакет протокола Discord IPC (op + length + UTF-8 JSON).
@@ -29,7 +43,8 @@ export class DiscordPresence {
   private ready = false;
   private connecting = false;
   private activity: DiscordActivity | null = null;
-  private menuStartedAt = Math.floor(Date.now() / 1000);
+  private retry?: ReturnType<typeof setTimeout>;
+  private coverRequest?: string;
 
   setConfig(enabled: boolean, clientId?: string): void {
     const cleanId = (clientId || "").trim();
@@ -37,6 +52,12 @@ export class DiscordPresence {
     this.enabled = enabled && /^\d{17,20}$/.test(cleanId);
     this.clientId = cleanId;
     if (!this.enabled) {
+      if (this.sock && this.ready) {
+        const socket = this.sock;
+        this.sock = null;
+        socket.end(encodeFrame(1, {cmd:"SET_ACTIVITY", args:{pid:process.pid, activity:null}, nonce:randomUUID()}));
+        socket.setTimeout(1000, () => socket.destroy());
+      }
       this.dispose();
       return;
     }
@@ -52,23 +73,32 @@ export class DiscordPresence {
 
   setMenu(): void {
     this.activity = {
-      details: "В меню лаунчера",
-      state: "ShdwnCraft",
-      startTimestamp: this.menuStartedAt,
+      details: "В главном меню",
+      largeImageKey: "logo",
+      largeImageText: "ShdwnCraft",
     };
     this.pushActivity();
   }
 
-  setPlaying(packName: string, mc: string, loader: string): void {
+  setPlaying(packName: string, mc: string, loader: string, cover?: string, startTimestamp = Math.floor(Date.now() / 1000)): void {
+    const image = publicCover(cover);
+    const loaderName = {fabric:"Fabric", forge:"Forge", neoforge:"NeoForge", quilt:"Quilt", vanilla:"Vanilla"}[loader] || loader;
     this.activity = {
       details: `Играет в ${packName}`.slice(0, 120),
-      state: `${mc} · ${loader}`.slice(0, 120),
-      startTimestamp: Math.floor(Date.now() / 1000),
+      state: `Minecraft ${mc} · ${loaderName}`.slice(0, 120),
+      startTimestamp,
+      largeImageKey: image || "logo",
+      largeImageText: "ShdwnCraft",
+      smallImageKey: image ? "logo" : undefined,
+      smallImageText: image ? "ShdwnCraft" : undefined,
     };
     this.pushActivity();
   }
 
   dispose(): void {
+    clearTimeout(this.retry);
+    this.retry = undefined;
+    this.coverRequest = undefined;
     this.ready = false;
     this.connecting = false;
     if (this.sock) {
@@ -83,12 +113,14 @@ export class DiscordPresence {
 
   private pushActivity(): void {
     if (!this.enabled || !this.activity) return;
-    if (!this.sock && !this.connecting) {
+    if (!this.sock && !this.connecting && !this.retry) {
       this.connectPipe(0);
       return;
     }
     if (!this.ready || !this.sock || this.sock.destroyed) return;
     try {
+      const nonce = randomUUID();
+      this.coverRequest = this.activity.smallImageKey ? nonce : undefined;
       const payload = {
         cmd: "SET_ACTIVITY",
         args: {
@@ -99,10 +131,16 @@ export class DiscordPresence {
             timestamps: this.activity.startTimestamp
               ? { start: this.activity.startTimestamp }
               : undefined,
+            assets: {
+              large_image: this.activity.largeImageKey,
+              large_text: this.activity.largeImageText,
+              small_image: this.activity.smallImageKey,
+              small_text: this.activity.smallImageText,
+            },
             instance: false,
           },
         },
-        nonce: randomUUID(),
+        nonce,
       };
       this.sock.write(encodeFrame(1, payload));
     } catch {
@@ -113,6 +151,7 @@ export class DiscordPresence {
   private connectPipe(idx: number): void {
     if (!this.enabled || idx > 9) {
       this.connecting = false;
+      if (this.enabled) this.scheduleRetry();
       return;
     }
     this.connecting = true;
@@ -121,9 +160,12 @@ export class DiscordPresence {
         ? `\\\\.\\pipe\\discord-ipc-${idx}`
         : `${process.env.XDG_RUNTIME_DIR || "/tmp"}/discord-ipc-${idx}`;
     const socket = net.createConnection(pipePath);
+    this.sock = socket;
+    let pending = Buffer.alloc(0);
     let settled = false;
 
     socket.on("connect", () => {
+      if (!this.enabled || this.sock !== socket) return socket.destroy();
       settled = true;
       this.sock = socket;
       this.connecting = false;
@@ -135,11 +177,35 @@ export class DiscordPresence {
     });
 
     socket.on("data", (buf) => {
-      if (buf.length < 8) return;
-      const op = buf.readInt32LE(0);
-      if (op === 1 && !this.ready) {
-        this.ready = true;
-        this.pushActivity();
+      if (this.sock !== socket) return;
+      pending = Buffer.concat([pending, buf]);
+      while (pending.length >= 8) {
+        const op = pending.readUInt32LE(0);
+        const size = pending.readUInt32LE(4);
+        if (size > 1024 * 1024) return socket.destroy();
+        if (pending.length < 8 + size) return;
+        const body = pending.subarray(8, 8 + size);
+        pending = pending.subarray(8 + size);
+        if (op === 2) return socket.destroy();
+        if (op === 3) {
+          const pong = Buffer.alloc(8);
+          pong.writeUInt32LE(4, 0);
+          pong.writeUInt32LE(size, 4);
+          socket.write(Buffer.concat([pong, body]));
+        }
+        if (op !== 1) continue;
+        let frame;
+        try { frame = JSON.parse(body.toString("utf8")); } catch { continue; }
+        if (frame?.evt === "READY" && !this.ready) {
+          this.ready = true;
+          this.pushActivity();
+        } else if (frame?.evt === "ERROR" && this.coverRequest &&
+                   frame.nonce === this.coverRequest && this.activity) {
+          this.activity.largeImageKey = "logo";
+          delete this.activity.smallImageKey;
+          delete this.activity.smallImageText;
+          this.pushActivity();
+        }
       }
     });
 
@@ -149,17 +215,30 @@ export class DiscordPresence {
       } catch {
         // ignore
       }
+      if (this.sock !== socket) return;
       if (!settled) {
+        this.sock = null;
         this.connectPipe(idx + 1);
       } else {
         this.dispose();
+        this.scheduleRetry();
       }
     });
 
     socket.on("close", () => {
       if (this.sock === socket) {
         this.dispose();
+        this.scheduleRetry();
       }
     });
+  }
+
+  private scheduleRetry(): void {
+    if (!this.enabled || this.retry) return;
+    this.retry = setTimeout(() => {
+      this.retry = undefined;
+      this.pushActivity();
+    }, 15000);
+    this.retry.unref();
   }
 }

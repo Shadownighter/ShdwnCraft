@@ -17,6 +17,7 @@ export type CatalogEvidence = {
 };
 
 export type CatalogCheck = {
+  choice?: {source:string;key:string;versionId:string};
   compatible: boolean | null;
   installed: boolean;
   evidence?: Pick<CatalogEvidence, "loaders" | "gameVersions" | "versions">;

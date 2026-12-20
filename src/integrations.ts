@@ -1,22 +1,26 @@
 export const slots = [
   "SHD_MSA_ID",
   "SHD_ELY_ID",
-  "SHD_CF_KEY",
   "SHD_RELEASES",
   "SHD_DISCORD_ID",
 ] as const;
 export type Slot = (typeof slots)[number];
 export type Settings = Partial<Record<Slot, string>>;
 
-export const SHDWNCRAFT_MS_CLIENT_ID =
-  process.env.SHDWNCRAFT_MS_CLIENT_ID?.trim() ||
-  "2a1a56a8-3597-4ef9-9107-c286f3def4c9";
+declare const __BUILD_MS_CLIENT_ID__: string;
+declare const __BUILD_DISCORD_CLIENT_ID__: string;
+
+const built = {
+  SHD_MSA_ID: typeof __BUILD_MS_CLIENT_ID__ === "string" ? __BUILD_MS_CLIENT_ID__ : "",
+  SHD_DISCORD_ID: typeof __BUILD_DISCORD_CLIENT_ID__ === "string" ? __BUILD_DISCORD_CLIENT_ID__ : "",
+};
 
 /** Публичные параметры по умолчанию для релиза (без приватных секретов). */
 export const DEFAULT_INTEGRATIONS: Partial<Record<Slot, string>> = {
   SHD_RELEASES: "Shadownighter/ShdwnCraft",
   SHD_ELY_ID: "shdwncraft",
-  SHD_MSA_ID: SHDWNCRAFT_MS_CLIENT_ID,
+  SHD_MSA_ID: built.SHD_MSA_ID,
+  SHD_DISCORD_ID: built.SHD_DISCORD_ID || "1583910883267186711",
 };
 
 export function checked(k: Slot, raw: string) {
@@ -59,7 +63,9 @@ export function environmentFor(
 ) {
   const result: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(env))
-    if (!key.toUpperCase().startsWith("SHD_")) result[key] = value;
+    if (!key.toUpperCase().startsWith("SHD_") &&
+        !["SHDWNCRAFT_MS_CLIENT_ID", "MS_CLIENT_ID", "CURSEFORGE_API_KEY", "DISCORD_CLIENT_ID"].includes(key.toUpperCase()))
+      result[key] = value;
   const names: Slot[] =
     cmd === "auth" || cmd === "play"
       ? kind === "Microsoft"
@@ -67,20 +73,7 @@ export function environmentFor(
         : kind === "Ely.by"
           ? ["SHD_ELY_ID"]
           : []
-      : [
-            "install",
-            "import",
-            "search",
-            "projectInfo",
-            "projectDetails",
-            "checkUpdates",
-            "updateMods",
-            "inspectArchive",
-            "modVersions",
-            "switchModVersion",
-          ].includes(cmd)
-        ? ["SHD_CF_KEY"]
-        : [];
+      : [];
   for (const key of names) {
     const value = resolve(key);
     if (value) result[key] = value;

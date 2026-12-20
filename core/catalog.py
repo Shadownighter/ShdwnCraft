@@ -7,8 +7,8 @@ from engine import need, progress, Problem, event
 from archive_security import archive_target, checked_zip_entries
 
 MR = "https://api.modrinth.com/v2/"
-CF = "https://api.curseforge.com/v1/"
-UA = "Shadownighter/ShdwnCraft/1.0.0 (personal desktop launcher)"
+CF = "https://shdwncraft-curseforge.fxcxgj2023.workers.dev/v1/"
+UA = "Shadownighter/ShdwnCraft/1.1.0 (personal desktop launcher)"
 FOLDERS = {"mod": "mods", "resourcepack": "resourcepacks", "shader": "shaderpacks"}
 CLASSES = {"mod": 6, "modpack": 4471, "resourcepack": 12, "shader": 6552}
 LOADERS = {"vanilla": 0, "forge": 1, "fabric": 4, "quilt": 5, "neoforge": 6}
@@ -52,24 +52,37 @@ OPTIMIZATION_PRESETS = {
 }
 
 
-def api(path, params=None, cf=False):
+def quick_request(method, url, **kwargs):
+    # Один запрос без длинной цепочки повторов установщика.
+    with requests.Session() as session:
+        session.mount("https://", requests.adapters.HTTPAdapter(max_retries=0))
+        prepared = session.prepare_request(requests.Request(method, url, headers={"User-Agent":UA}, **kwargs))
+        return session.send(prepared, timeout=(3, 5), allow_redirects=False)
+
+
+def api(path, params=None, cf=False, quick=False):
     headers = {"User-Agent": UA}
-    if cf:
-        key = os.getenv("SHD_CF_KEY")
-        need(
-            key,
-            "Каталог CurseForge временно недоступен. Попробуйте выбрать Modrinth.",
-        )
-        headers["x-api-key"] = key
-    r = requests.get(
-        (CF if cf else MR) + path,
+    url = (CF if cf else MR) + path
+    r = quick_request("GET", url, params=params) if quick else requests.get(
+        url,
         params=params,
         timeout=30,
         headers=headers,
         allow_redirects=False,
     )
+    if cf and r.status_code in (401, 403):
+        if path == "mods/search":
+            raise Problem("CurseForge отклонил поиск по названию. Введите ID проекта или выберите Modrinth.")
+        raise Problem("CurseForge ограничил доступ к проекту.")
+    if cf and r.status_code == 429:
+        raise Problem("Слишком много запросов к CurseForge. Повторите через минуту.")
+    if cf and r.status_code >= 500:
+        raise Problem("CurseForge временно недоступен. Попробуйте позже или выберите Modrinth.")
     need(r.status_code == 200, "Каталог вернул HTTP " + str(r.status_code) + ". Попробуйте позже.")
-    return r.json()["data"] if cf else r.json()
+    try:
+        return r.json()["data"] if cf else r.json()
+    except (ValueError, KeyError, TypeError):
+        raise Problem("Каталог вернул некорректный ответ. Повторите позже.") from None
 
 
 def slug(x):
@@ -265,7 +278,59 @@ CF_CAT_KEYWORDS = {
 }
 
 
-def search(d):
+def file_sha1(file):
+    return (file.get("hashes") or {}).get("sha1") if isinstance(file.get("hashes"), dict) else next(
+        (h.get("value") for h in file.get("hashes") or [] if h.get("algo") == 1), None)
+
+
+def project_name(name):
+    return "".join(c for c in name.casefold() if c.isalnum())
+
+
+def combined_search(d):
+    from concurrent.futures import ThreadPoolExecutor
+    from itertools import zip_longest
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = {src:pool.submit(search, dict(d, source=src), True) for src in ("mr","cf")}
+        results, failed = {}, []
+        for src, job in jobs.items():
+            try:
+                results[src] = job.result()
+            except (Problem, requests.RequestException, ValueError, KeyError, TypeError):
+                failed.append("Modrinth" if src == "mr" else "CurseForge")
+                results[src] = []
+    need(len(failed) < 2, "Оба каталога недоступны. Повторите поиск позже.")
+    mr, cf = results["mr"], results["cf"]
+    more = max(len(mr), len(cf)) >= 18
+    # Проверяем только хеши публичных файлов каталога, без отправки данных игрока.
+    hashes = list(dict.fromkeys(h for row in cf for h in row["fingerprints"]))[:150]
+    matches = {}
+    if mr and hashes:
+        try:
+            response = quick_request("POST", MR + "version_files", json={"hashes":hashes,"algorithm":"sha1"})
+            if response.status_code == 200:
+                matches = response.json()
+        except (requests.RequestException, ValueError):
+            pass
+    by_id = {row["key"]:row for row in mr}
+    remaining = []
+    for row in cf:
+        ids = {matches[h].get("project_id") for h in row.pop("fingerprints") if h in matches}
+        twin = by_id.get(next(iter(ids))) if len(ids) == 1 else None
+        if twin and not twin.get("alternative") and project_name(twin["name"]) == project_name(row["name"]):
+            twin["alternative"] = row
+        else:
+            remaining.append(row)
+    rows = [item for pair in zip_longest(mr, remaining) for item in pair if item]
+    field = {"downloads":"count","updated":"updated","newest":"created"}.get(d.get("sort"))
+    if field:
+        rows.sort(key=lambda item:item.get(field) or (0 if field=="count" else ""), reverse=True)
+    return dict(rows=rows, more=more, failed=failed)
+
+
+def search(d, quick=False):
+    if d["source"] == "all":
+        return combined_search(d)
     p = d.get("pack")
     kind = d["type"]
     q = d["query"][:100]
@@ -291,7 +356,19 @@ def search(d):
             params["gameVersion"] = p["mc"]
         if p and kind == "mod" and compat_only:
             params["modLoaderType"] = LOADERS[p["loader"]]
-        rows = api("mods/search", params, True)
+        project_id = re.fullmatch(r"#?([1-9][0-9]{3,9})", q.strip())
+        if project_id:
+            if page:
+                return []
+            project = api("mods/" + project_id[1], cf=True)
+            if project.get("classId") != CLASSES[kind] or project.get("gameId") != 432:
+                return []
+            if p and compat_only and kind != "modpack":
+                if not catalog_target_files({"source":"cf", "type":kind, "key":project_id[1]}, p):
+                    return []
+            rows = [project]
+        else:
+            rows = api("mods/search", params, True, quick=quick)
         cf_loader_names = {1: "forge", 4: "fabric", 5: "quilt", 6: "neoforge"}
         return [
             dict(
@@ -303,6 +380,8 @@ def search(d):
                 or ((x.get("screenshots") or [{}])[0]).get("url")
                 or "",
                 count=x["downloadCount"],
+                created=x.get("dateCreated"),
+                fingerprints=[file_sha1(f) for f in x.get("latestFiles") or [] if file_sha1(f)][:8],
                 updated=x.get("dateModified", ""),
                 author=((x.get("authors") or [{}])[0]).get("name", ""),
                 categories=[c.get("name", "") for c in (x.get("categories") or [])[:3]],
@@ -347,7 +426,7 @@ def search(d):
             index=mr_index,
             limit=18,
             offset=18 * page,
-        ),
+        ), quick=quick,
     )["hits"]
     def _mr_row(x):
         vers = [v for v in (x.get("versions") or []) if isinstance(v, str)]
@@ -358,6 +437,7 @@ def search(d):
             image=x.get("icon_url") or "",
             gallery=x.get("featured_gallery") or ((x.get("gallery") or [""])[0]),
             count=x["downloads"],
+            created=x.get("date_created"),
             updated=x.get("date_modified", ""),
             author=x.get("author", ""),
             categories=(x.get("categories") or [])[:3],
@@ -409,11 +489,11 @@ class ManualDownloadOnly(Problem):
     pass
 
 
-def cf_file(project, fileid=None, kind=None, p=None):
+def cf_file(project, fileid=None, kind=None, p=None, manual=False):
     project = int(project)
     if fileid:
         f = api(f"mods/{project}/files/{int(fileid)}", cf=True)
-        if kind != "modpack":
+        if kind and kind != "modpack":
             versions = f.get("gameVersions", [])
             need(p["mc"] in versions and (kind != "mod" or p["loader"] in [x.lower() for x in versions]), "Версия не подходит этой сборке")
     else:
@@ -424,14 +504,15 @@ def cf_file(project, fileid=None, kind=None, p=None):
             params["modLoaderType"] = LOADERS[p["loader"]]
         rows = api(f"mods/{project}/files", params, True)
         need(rows, "Нет совместимых файлов")
-        f = next((i for i in rows if i["releaseType"] == 1), rows[0])
-    if not f.get("downloadUrl"):
+        available = [i for i in rows if i.get("downloadUrl")] or rows
+        f = next((i for i in available if i["releaseType"] == 1), available[0])
+    if not f.get("downloadUrl") and not manual:
         raise ManualDownloadOnly(
             "Этот проект на CurseForge доступен только для скачивания через браузер. Откройте страницу проекта, скачайте файл и добавьте его через «Импорт» или «Из файла»."
         )
     return dict(
         name=f["fileName"],
-        url=f["downloadUrl"],
+        url=f.get("downloadUrl"),
         hashes={"sha1": next((i["value"] for i in f["hashes"] if i["algo"] == 1), None)},
         ref={"cf": project, "file": f["id"]},
         deps=[dict(cf=x["modId"]) for x in f.get("dependencies", []) if x["relationType"] == 3],
@@ -474,9 +555,9 @@ def mr_file(project, version=None, kind=None, p=None):
     )
 
 
-def getfile(ref, kind, p):
+def getfile(ref, kind, p, manual=False):
     if "cf" in ref:
-        return cf_file(ref["cf"], ref.get("file"), kind, p)
+        return cf_file(ref["cf"], ref.get("file"), kind, p, manual)
     return mr_file(ref["mr"], ref.get("version"), kind, p)
 
 
@@ -502,7 +583,7 @@ def _installed_project_ids(folder):
     return ids
 
 
-def catalog_target_files(item, pack):
+def catalog_target_files(item, pack, quick=False):
     kind, key = item["type"], slug(item["key"])
     if kind == "mod" and pack["loader"] == "vanilla":
         return []
@@ -510,11 +591,29 @@ def catalog_target_files(item, pack):
         params = {"game_versions": json.dumps([pack["mc"]])}
         if kind == "mod":
             params["loaders"] = json.dumps([pack["loader"]])
-        return api(f"project/{key}/version", params)
+        return api(f"project/{key}/version", params, quick=quick)
     params = {"gameVersion": pack["mc"], "pageSize": 25}
     if kind == "mod":
         params["modLoaderType"] = LOADERS[pack["loader"]]
-    return api(f"mods/{int(key)}/files", params, cf=True)
+    return api(f"mods/{int(key)}/files", params, cf=True, quick=quick)
+
+
+def recommend(item, pack):
+    mr = item["source"] == "mr"
+    try:
+        rows = catalog_target_files(item, pack, quick=True)
+        stable = []
+        for row in rows:
+            if mr:
+                if not row.get("files") or row.get("version_type") != "release":
+                    continue
+            elif not row.get("downloadUrl") or row.get("releaseType") != 1:
+                continue
+            stable.append(dict(source=item["source"], key=item["key"], versionId=str(row["id"]),
+                               date=row.get("date_published" if mr else "fileDate") or ""))
+        return max(stable, key=lambda x:x["date"], default=False)
+    except (Problem, requests.RequestException, ValueError, KeyError):
+        return None
 
 
 def catalog_compatibility(item, pack):
@@ -543,6 +642,9 @@ def required_projects(row, mr):
 
 def project_details(d, folder):
     from concurrent.futures import ThreadPoolExecutor
+    if d.get("mode") == "recommend":
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            return list(pool.map(lambda item: recommend(item,d["pack"]),d["items"]))
     if d.get("mode") == "compatibility":
         with ThreadPoolExecutor(max_workers=4) as pool:
             return list(pool.map(lambda item: catalog_compatibility(item, d["pack"]), d["items"]))
@@ -569,6 +671,7 @@ def project_details(d, folder):
             releaseType=v.get("version_type") or {1:"release",2:"beta",3:"alpha"}.get(v.get("releaseType")),
             gameVersions=games, loaders=loaders, datePublished=v.get("date_published") or v.get("fileDate"),
             downloads=v.get("downloads", v.get("downloadCount", 0)), fileName=file.get("filename") or v.get("fileName"),
+            sha1=file_sha1(file if mr else v),
             size=file.get("size") or v.get("fileLength") or 0,
             changelog=(v.get("changelog") or "") if mr else None,
             available=bool(files if mr else v.get("downloadUrl")),
@@ -853,6 +956,28 @@ def download_checkpoint(current, total, final=False):
     need(sys.stdin.buffer.readline() == b"continue\n", "Загрузка отменена")
 
 
+def receive_file(f, target):
+    if f["url"]:
+        return download(f["url"], target, f["hashes"])
+    import sys
+    sha = f["hashes"].get("sha1")
+    need(sha and re.fullmatch(r"[0-9a-fA-F]{40}",sha), "Не удалось проверить файл CurseForge.")
+    while True:
+        event(manualFile=f["name"], project=int(f["ref"]["cf"]), fileId=int(f["ref"]["file"]))
+        line = sys.stdin.buffer.readline()
+        need(line and line.startswith(b'"'), "Выбор файла отменён")
+        src = Path(json.loads(line))
+        need(src.is_file() and not src.is_symlink() and src.stat().st_size <= LIMIT, "Недоступный файл")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with src.open("rb") as inp, target.open("xb") as out:
+            shutil.copyfileobj(inp, out)
+        with target.open("rb") as inp:
+            if hashlib.file_digest(inp, "sha1").hexdigest() == sha.lower():
+                return
+        target.unlink()
+        progress("Файл не совпадает с версией из сборки. Выберите нужный файл.")
+
+
 def install_content(folder, ref, kind, p, checkpoint=None):
     need(kind != "mod" or p["loader"] != "vanilla", "Выберите сборку с загрузчиком модов.")
     refs = records(folder)
@@ -875,6 +1000,13 @@ def install_content(folder, ref, kind, p, checkpoint=None):
     regular(folder)
     regular(sub)
     sub.mkdir(exist_ok=True)
+    indexed = {}
+    if kind == "mod":
+        for jar in [*sub.glob("*.jar"), *sub.glob("*.jar.disabled")]:
+            if not jar.is_symlink() and jar.is_file():
+                mid = _read_jar_meta(jar)["modId"]
+                if mid:
+                    indexed[mid] = jar
     with tempfile.TemporaryDirectory(dir=folder.parent) as work:
         while queue:
             cur_ref = queue.pop(0)
@@ -885,7 +1017,7 @@ def install_content(folder, ref, kind, p, checkpoint=None):
                 continue
             if checkpoint:
                 checkpoint(len(todo), len(todo) + 1 + len(queue))
-            f = getfile(cur_ref, kind, p)
+            f = getfile(cur_ref, kind, p, True) if checkpoint and "cf" in cur_ref else getfile(cur_ref, kind, p)
             r = f["ref"]
             provider = "cf" if "cf" in r else "mr"
             key = (provider, str(r[provider]))
@@ -928,7 +1060,20 @@ def install_content(folder, ref, kind, p, checkpoint=None):
                 checkpoint(len(todo), len(todo) + 1 + len(queue))
             progress("Загрузка · " + f["name"])
             temp = Path(work) / path
-            download(f["url"], temp, f["hashes"])
+            receive_file(f, temp)
+            if kind == "mod":
+                mod_id = _read_jar_meta(temp)["modId"]
+                if mod_id:
+                    other = indexed.get(mod_id)
+                    if other and other not in owned:
+                        if not owned and other.stat().st_size == temp.stat().st_size:
+                            with other.open("rb") as a, temp.open("rb") as b:
+                                if hashlib.file_digest(a,"sha256").digest() == hashlib.file_digest(b,"sha256").digest():
+                                    if is_dep:
+                                        continue
+                                    return "Уже установлено"
+                        raise Problem("Мод уже есть в сборке: " + other.name + ". Проверьте версии перед заменой.")
+                    indexed[mod_id] = temp
             todo[path.casefold()] = (
                 temp,
                 folder / (path + (".disabled" if disabled else "")),
@@ -1042,7 +1187,6 @@ def inspect_archive(archive):
             files = [x for x in data["files"] if x.get("env", {}).get("client", "required") == "required"]
             prefixes = ["overrides/", "client-overrides/"]
             fmt = "mrpack"
-            needs_cf = False
         elif "manifest.json" in names:
             data = manifest("manifest.json")
             m = data["minecraft"]
@@ -1052,7 +1196,6 @@ def inspect_archive(archive):
             files = [x for x in data["files"] if x.get("required", True)]
             prefixes = [safe(data.get("overrides", "overrides")) + "/"]
             fmt = "curseforge"
-            needs_cf = not bool(os.getenv("SHD_CF_KEY"))
         elif "shdwn.json" in names:
             data = manifest("shdwn.json")
             game = data.get("mc")
@@ -1061,13 +1204,11 @@ def inspect_archive(archive):
             files = data["files"]
             prefixes = ["overrides/"]
             fmt = "shdwn"
-            needs_cf = any("cf" in (x.get("ref") or {}) for x in files) and not bool(os.getenv("SHD_CF_KEY"))
         else:
             data = {"name": Path(archive).stem}
             game, loader, build, files = None, None, "", []
             prefixes = [raw_pack_prefix(names)]
             fmt = "zip"
-            needs_cf = False
         missing_game, missing_loader = not game, loader in (None, "", "vanilla")
         if missing_game or missing_loader:
             inferred = infer_mod_profile(archive_mod_samples(z, prefixes), game, loader, build)
@@ -1106,7 +1247,6 @@ def inspect_archive(archive):
             fileCount=len(files),
             overrideCount=override_count,
             skippedCount=skipped_count,
-            needsCfKey=needs_cf,
         )
 
 
@@ -1158,7 +1298,6 @@ def unpack(archive, folder, checkpoint=None):
             game, loader, build, files = None, None, "", []
             prefixes = [raw_pack_prefix(names)]
             fmt = "zip"
-            needs_cf = False
         missing_game, missing_loader = not game, loader in (None, "", "vanilla")
         if missing_game or missing_loader:
             inferred = infer_mod_profile(archive_mod_samples(z, prefixes), game, loader, build)
@@ -1186,7 +1325,7 @@ def unpack(archive, folder, checkpoint=None):
                 refs[path] = {k: x[k] for k in ["path", "downloads", "hashes"]}
             else:
                 if fmt == "cf":
-                    f = cf_file(x["projectID"], x["fileID"])
+                    f = cf_file(x["projectID"], x["fileID"], manual=bool(checkpoint))
                     kind = {".jar": "mod", ".zip": "resourcepack"}.get(Path(f["name"]).suffix)
                     need(kind, "Неподдерживаемый файл CurseForge")
                 else:
@@ -1201,7 +1340,7 @@ def unpack(archive, folder, checkpoint=None):
                 path = content_path(FOLDERS[kind] + "/" + f["name"])
                 need(path.casefold() not in destinations, "Список загрузок содержит повторяющийся путь.")
                 destinations.add(path.casefold())
-                download(f["url"], archive_target(folder, path), f["hashes"])
+                receive_file(f, archive_target(folder, path))
                 refs[path] = f["ref"]
             if fmt == "own" and x.get("disabled"):
                 archive_target(folder, path).rename(archive_target(folder, path + ".disabled"))

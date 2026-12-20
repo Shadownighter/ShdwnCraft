@@ -1,3 +1,5 @@
+import { version as appVersion } from "../package.json";
+import { canonical, idOf, sources, providers, labels, mergeVersions, rememberPairs } from "./ui/catalog-sources";
 import { packSelectionBar } from "./ui/pages/packs";
 import { actions, defaults as keyDefaults, bindings, combination, searchTerms } from "./shortcuts";
 import { getCompatibilityReason, type CatalogCheck, type CatalogEvidence } from "./catalog-compatibility";
@@ -5,7 +7,8 @@ import { humanizeError } from "./messages";
 import type { ExternalCopyOptions, ExternalInstance } from "./launchers";
 import "./style.css";
 import { defaults, loaders, normalizePackIconColor, ramLimit, type Pack } from "./settings";
-import { applyAccent } from "./ui/accent";
+import { matchPreset } from "./ui/palette";
+import { applyAccent, resolveAccent } from "./ui/accent";
 import {
   minecraftVersion, readVersionFilters, versionFilterDefaults, versionFilterKeys,
   type MinecraftVersion, type VersionChannel,
@@ -44,7 +47,7 @@ import {
   type ScreenshotEntry,
 } from "./ui/store";
 import {
-  applyAdaptiveGlow,
+  applyAdaptiveGlow, extractDominantColor,
   initCursorSpotlight,
   syncSidebarPill,
   syncTabPills,
@@ -273,7 +276,7 @@ if (location.hash === "#tray") {
         <img src="./mark.png" alt="">
         <div class="tray-head-info">
           <span class="tray-title">ShdwnCraft</span>
-          <small class="tray-ver">v${esc(info.version || "1.0")}</small>
+          <small class="tray-ver">v${esc(info.version || appVersion)}</small>
         </div>
         ${userPill}
         <span class="tray-badge ${statusClass}"></span>
@@ -301,7 +304,7 @@ if (location.hash === "#tray") {
     theme: "night",
     color: "#9d7bff",
     glowColor: "#9d7bff",
-    version: "1.0.0",
+    version: appVersion,
     status: "ready",
     statusText: "Готов",
     canPlay: false,
@@ -441,10 +444,10 @@ let featuredLoading = false;
 let catalogNetwork = Promise.resolve();
 
 function syncCatalogFavorites(animate?: string) {
-  const favorites = new Set(store.state.favoriteProjects || []);
+  const favorites = new Set((store.state.favoriteProjects || []).map(canonical));
   for (const button of content.querySelectorAll<HTMLButtonElement>(".proj-heart")) {
     const key = button.dataset.cmd?.slice("favProj:".length) || "";
-    const active = favorites.has(key);
+    const active = favorites.has(canonical(key));
     button.classList.toggle("is-fav", active);
     if (!active || key === animate) button.classList.toggle("heart-pop", active && key === animate);
     button.setAttribute("aria-pressed", String(active));
@@ -455,6 +458,7 @@ function syncCatalogFavorites(animate?: string) {
 }
 
 async function toggleProjectFavorite(key: string) {
+  key = store.state.favoriteProjects?.find(id=>canonical(id) === canonical(key)) || key;
   const active = !store.state.favoriteProjects?.includes(key);
   const setFavorite = (enabled: boolean) => {
     const favorites = new Set(store.state.favoriteProjects || []);
@@ -483,7 +487,7 @@ function syncCatalogSelection() {
   const active = count > 0 && store.filter.type !== "modpack";
   grid.classList.toggle("is-multi-select", active);
   grid.querySelectorAll<HTMLElement>("[data-project-key]").forEach(card => {
-    const selected = store.catalogSelected.has(card.dataset.projectKey || "");
+    const selected = store.catalogSelected.has(canonical(card.dataset.projectKey || ""));
     card.classList.toggle("is-selected", selected);
     card.querySelector(".project-select")?.setAttribute("aria-pressed", String(selected));
   });
@@ -567,8 +571,9 @@ function selectProject(card:HTMLElement,addOnly:boolean) {
   const key = source + ":" + item.key;
   if (key !== card.dataset.projectKey) return false;
   rememberProjectEvidence({ ...item, source, type: store.filter.type });
-  if (!addOnly && store.catalogSelected.has(key)) store.catalogSelected.delete(key);
-  else store.catalogSelected.set(key, {
+  if (!addOnly && store.catalogSelected.has(canonical(key))) store.catalogSelected.delete(canonical(key));
+  else store.catalogSelected.set(canonical(key), {
+    alternative:item.alternative,
     key: item.key,
     name: item.name,
     author: item.author,
@@ -613,17 +618,38 @@ function updateCatalogHero(loading = featuredLoading || (!featuredRequested && s
   renderedMarkup.set(hero, html);
 }
 
+const catalogCache = new Map<string,{time:number;data:any}>();
+let searchTimer = 0;
 async function runCatalogSearch() {
+  clearTimeout(searchTimer);
   const requestId = ++catalogRequestId;
   const filters = { ...store.filter };
+  store.catalogNotice = "";
   catalogLoading = true;
   catalogError = "";
   updateCatalogGrid();
-  const pending = catalogNetwork.catch(() => {}).then(async () => {
+  const pending = Promise.resolve().then(async () => {
     if (requestId !== catalogRequestId) return;
     try {
-      const results = await call("search", filters);
-      if (requestId === catalogRequestId) store.results = results || [];
+      const target = currentPack();
+      const key = JSON.stringify([filters,target?.mc,target?.loader]);
+      const cached = catalogCache.get(key);
+      const data = cached && Date.now()-cached.time < 180000 ? cached.data : await call("search", filters);
+      if (requestId !== catalogRequestId) return;
+      if (!data.failed?.length) {
+        if (catalogCache.size >= 32) catalogCache.delete(catalogCache.keys().next().value!);
+        catalogCache.set(key,{time:Date.now(),data});
+      }
+      store.results = Array.isArray(data) ? data : data.rows;
+      store.catalogMore = data.more ?? store.results.length >= 18;
+      store.catalogNotice = data.failed?.length ? data.failed[0]+" временно недоступен. Показаны результаты второй площадки." : "";
+      rememberPairs(store.results);
+      for (const [id,item] of store.catalogSelected) {
+        if (id !== canonical(id)) {
+          store.catalogSelected.delete(id);
+          if (!store.catalogSelected.has(canonical(id))) store.catalogSelected.set(canonical(id),item);
+        }
+      }
     } catch (error) {
       if (requestId !== catalogRequestId) return;
       store.results = [];
@@ -1367,7 +1393,7 @@ window.addEventListener("keydown",e=>{
 },true);
 
 type SearchEntry = { label:string; hint:string; cmd:string; image?:string; keywords?:string };
-const settingsLinks: Record<string,string> = {ram:"#set-ram",color:"#set-color-hex",glow:"#set-adaptiveGlow",versions:".version-settings-grid"};
+const settingsLinks: Record<string,string> = {ram:"#set-ram",color:"#accent-settings",glow:"#set-adaptiveGlow",versions:".version-settings-grid"};
 const modFiles = new Map<string,string[]>();
 function renderCommandPalette(query = "") {
   if (!store.cmdOpen) {
@@ -1561,7 +1587,7 @@ function paintPage(loadingPackTab = false) {
   document.documentElement.dataset.theme = st.theme || "night";
   document.documentElement.dataset.density = st.density || "default";
   document.documentElement.dataset.font = st.fontStyle || "sans";
-  applyAccent(st.color);
+  syncAccent();
   document.documentElement.style.setProperty(
     "--bg-opacity",
     String(st.bgOpacity ?? 0.24),
@@ -2099,7 +2125,6 @@ function openArchivePreviewModal(info: any) {
         <span class="tag is-accent">${esc(info.loader)}${info.build ? " " + esc(info.build) : ""}</span>
       </div>
       <small>Файлов: ${info.fileCount} · Настроек: ${info.overrideCount}${info.skippedCount ? ` · Пропущено неподдерживаемых: ${info.skippedCount}` : ""}</small>
-      ${info.needsCfKey ? '<small class="danger">Для этого архива нужен ключ API CurseForge.</small>' : ""}
     </div>
     <input type="hidden" id="import-path" value="${esc(info.path)}">
     <div class="split">
@@ -2275,6 +2300,26 @@ async function transferExternalPack(item: ExternalInstance, button: HTMLButtonEl
 }
 
 let project: any;
+async function combinedDetails(item:any,payload:any) {
+  const responses = await Promise.allSettled(sources(item).map(async row => ({
+    item:row, info:await call("getCatalogProjectDetails",{...payload,source:row.source,key:row.key})
+  })));
+  const entries = responses.flatMap(r=>r.status==="fulfilled"?[r.value]:[]);
+  if (!entries.length) throw (responses[0] as PromiseRejectedResult).reason;
+  const primary = entries.find(e=>e.item.source===payload.source) || entries[0];
+  const versions = mergeVersions(entries);
+  const installedEntry = entries.find(e=>e.info.installed);
+  const local = installedEntry?.info.versions.find((v:any)=>v.id===installedEntry.info.installedVersion);
+  const newer = local && mergeVersions([installedEntry]).find((v:any)=>v.recommended &&
+    Date.parse(v.datePublished)>Date.parse(local.datePublished));
+  return {...primary.info, versions, entries, newer, installed:entries.some(e=>e.info.installed),
+    compatibilityConfirmed:entries.length===responses.length && entries.every(e=>e.info.compatibilityConfirmed)};
+}
+function pickRelease(info:any) {
+  const version = info.versions.find((v:any)=>v.recommended);
+  return version && {source:version.source,key:version.key,versionId:version.id};
+}
+
 async function showProjectInfoModal(
   item: any,
   argCmd: string,
@@ -2294,7 +2339,11 @@ async function showProjectInfoModal(
   const view = content.firstElementChild;
   const previousModalContent = modal.firstElementChild;
   const wasOpen = modal.open;
-  const info = await call("getCatalogProjectDetails", payload);
+  const info = await combinedDetails(item,payload);
+  if (!info.entries.some((entry:any)=>entry.item.source===payload.source)) {
+    payload.source=info.entries[0].item.source;
+    payload.key=info.entries[0].item.key;
+  }
   if (!view?.isConnected || view !== content.firstElementChild || !modal.isConnected ||
       modal.open !== wasOpen || modal.firstElementChild !== previousModalContent) return;
   const previousTab = modal.open && modal.id === "catalog-detail-modal" ? project.tab : "about";
@@ -2302,7 +2351,7 @@ async function showProjectInfoModal(
   project = { info, item, argCmd, payload, limit: 5, onlyForMyPack: type !== "modpack" && !!packId };
   const links = info.links || {};
   const actions = [
-    ["Открыть на сайте", info.url],
+    ["Открыть на " + providers[payload.source], info.url],
     ["Исходный код", links.source_url || links.sourceUrl],
     ["Discord", links.discord_url || links.discordUrl],
     ["Wiki", links.wiki_url || links.wikiUrl],
@@ -2341,6 +2390,8 @@ async function showProjectInfoModal(
     </section>
     <aside class="project-aside">
       <div class="project-aside-head"><strong>О проекте</strong>${Button({cmd:"cancel",variant:"icon",ico:"X",title:"Закрыть"})}</div>
+      <div class="provider-line">${info.entries.map(({item:row}:any,i:number)=>info.entries.length===1 ? labels({...row,alternative:undefined}) :
+        Button({cmd:"detailSource:"+i,label:providers[row.source],variant:row.source===payload.source?"primary":"ghost"})).join("")}</div>
       <dl>${metadata.map(([label, value]) => `<dt>${label}</dt>
         <dd>${label === "Версии игры" ? (visibleVersions || "Нет данных") + moreVersions : esc(value || "Нет данных")}</dd>`
       ).join("")}</dl>
@@ -2351,6 +2402,7 @@ async function showProjectInfoModal(
   modal.querySelector("#project-title")!.textContent = String(info.title || item.name || "");
   modal.querySelector("#project-author")!.textContent = String(item.author || "");
   showWindowDialog(modal);
+  syncProjectInstallButtons();
   await detailTab(previousTab);
 }
 
@@ -2373,14 +2425,14 @@ function releaseMeta(v: any) {
 }
 
 async function loadChanges(versions: any[]) {
-  const pending = versions.filter(v => v.changelog == null);
-  if (!pending.length || project.payload.source !== "cf") return;
-  const changes = await call("catalogChanges", {key:project.payload.key,ids:pending.map(v => v.id)});
+  const pending = versions.filter(v => v.changelog == null && v.source === "cf");
+  if (!pending.length) return;
+  const changes = await call("catalogChanges", {key:pending[0].key,ids:pending.map(v => v.id)});
   pending.forEach((v,i) => v.changelog = changes[i]);
 }
 
 function showChanges(el: HTMLElement, v: any) {
-  el.replaceChildren(description(v.changelog ?? "Не удалось получить список изменений.", project.payload.source === "mr"));
+  el.replaceChildren(description(v.changelog ?? "Не удалось получить список изменений.", v.source === "mr"));
   if (v.changelog === "") el.textContent = "Автор не добавил описание изменений.";
 }
 
@@ -2414,16 +2466,18 @@ function versionRows() {
   const compatible = project.onlyForMyPack && !!project.payload.packId;
   const search = val("version-search").trim().toLowerCase();
   list.innerHTML = project.info.versions.map((v:any,i:number) => {
-    if ((compatible && !v.compatible) ||
+    if ((val("version-provider") && !v.both && v.source !== val("version-provider")) || (compatible && !v.compatible) ||
         (val("version-game") && !v.gameVersions.includes(val("version-game"))) ||
         (val("version-loader") && !v.loaders.includes(val("version-loader"))) ||
         (val("version-type") && v.releaseType !== val("version-type")) ||
         ![v.versionNumber,v.fileName,...v.gameVersions,...v.loaders].join(" ").toLowerCase().includes(search)) return "";
     return `<article class="version-row ${v.compatible ? "" : "unavailable"}" data-version-row="${i}">
       <details data-version="${i}"><summary><strong>${esc(v.versionNumber || v.fileName)}</strong>
+        <small>${v.both?"Modrinth · CurseForge":providers[v.source]}${v.recommended?" · Рекомендуется":""}</small>
         ${releaseMeta(v)}<small>${esc([...v.loaders.map(loaderLabel), ...v.gameVersions].join(" · "))}</small>
       </summary><div class="release-copy">Загружаем изменения…</div></details>
-      ${Button({cmd:"detailInstall:"+i,label:"Установить",disabled:!v.compatible || !!project.targetPending})}
+      ${!v.available && v.source==="cf" ? Button({cmd:"openSite:https://www.curseforge.com/projects/"+v.key+"/files/"+v.id,label:"На сайте",ico:"ExternalLink"}) :
+        Button({cmd:"detailInstall:"+i,label:"Установить",disabled:!v.compatible || !!project.targetPending})}
     </article>`;
   }).join("");
   if (!list.childElementCount) {
@@ -2501,6 +2555,7 @@ async function detailTab(tab: string) {
     el.innerHTML = `<div class="version-filters">
       <label class="row"><input type="checkbox" class="ui-switch" id="version-compatible" ${selected && project.onlyForMyPack ? "checked" : ""} ${selected ? "" : "disabled"}>Только для моей сборки</label>
       <input class="ui-input" id="version-search" placeholder="Найти версию">
+      ${info.entries.length>1 ? versionFilter("version-provider","Все источники",["mr","cf"],s=>providers[s]) : ""}
       ${versionFilter("version-game","Версия игры",info.versions.flatMap((v:any)=>v.gameVersions))}
       ${versionFilter("version-loader","Загрузчик",info.versions.flatMap((v:any)=>v.loaders),loaderLabel)}
       ${versionFilter("version-type","Тип выпуска",Object.keys(releaseTypes),s=>releaseTypes[s])}
@@ -2522,7 +2577,7 @@ document.body.append(selectedModal);
 installCustomSelects();
 const selectedItems = () => [...store.catalogSelected.values()];
 type SelectedCatalogItem = ReturnType<typeof selectedItems>[number];
-type CatalogProjectRef = { source: string; type: string; key: string };
+type CatalogProjectRef = { source: string; type: string; key: string; alternative?: unknown };
 const projectEvidence = new Map<string, CatalogEvidence>();
 const batchChecks = new Map<string, CatalogCheck>();
 const evidenceKey = (item: CatalogProjectRef) => JSON.stringify([item.source, item.type, item.key]);
@@ -2555,11 +2610,23 @@ function reasonForProject(item: CatalogProjectRef, pack?: Pack, check?: CatalogC
   }, pack);
 }
 
-async function checkCatalogProjects(pack: Pack, items: CatalogProjectRef[]) {
+async function checkCatalogProjects(pack: Pack, items: CatalogProjectRef[], automatic=true) {
   const results: CatalogCheck[] = [];
-  for (let offset = 0; offset < items.length; offset += 100) {
-    const chunk = items.slice(offset, offset + 100).map(({ source, key, type }) => ({ source, key, type }));
-    if (chunk.length) results.push(...await call("catalogCompatibility", { packId: pack.id, items: chunk }));
+  for (const recommend of [false,true]) {
+    const group = items.map((item,i)=>({item,i})).filter(({item})=>!!item.alternative===recommend);
+    for (let offset=0; offset<group.length; offset+=50) {
+      const chunk=group.slice(offset,offset+50);
+      const checks=await call("catalogCompatibility",{packId:pack.id,recommend:automatic,
+        items:chunk.flatMap(({item})=>sources(item).map(({source,key})=>({source,key,type:item.type})))});
+      chunk.forEach(({i},n)=>{
+        if (!recommend) { results[i]=checks[n]; return; }
+        const pair=checks.slice(n*2,n*2+2);
+        results[i]=pair.find((x:CatalogCheck)=>x.installed) ||
+          pair.filter((x:CatalogCheck)=>x.choice).sort((a:any,b:any)=>
+            Date.parse(b.choice.date)-Date.parse(a.choice.date))[0] ||
+          pair.find((x:CatalogCheck)=>x.compatible===null) || pair[0];
+      });
+    }
   }
   return results;
 }
@@ -2586,8 +2653,9 @@ function selectedRows() {
       type === "bad" ? result.status !== "incompatible" : type && type !== item.type) ||
       ![item.name,item.author].join(" ").toLowerCase().includes(query)) return "";
     return `<div class="selected-row">${catalogIcon(item.image)}
-      <div class="grow"><strong>${esc(item.name)}</strong>
+      <div class="grow"><strong>${esc(item.name)}</strong> ${labels(item)}
         ${item.author ? `<small>${esc(item.author)}</small>` : ""}
+        ${pack && batchChecks.get(batchCheckKey(item,pack))?.choice ? `<small>Установка из ${providers[batchChecks.get(batchCheckKey(item,pack))!.choice!.source]}</small>` : ""}
         ${result.text ? `<small class="compatibility-reason" title="${esc(result.text)}">${esc(result.text)}</small>` : ""}
       </div>
       <span class="tag compatibility-badge ${result.status === "ok" ? "is-ok" : ""}">${esc(result.badge)}</span>
@@ -2648,12 +2716,16 @@ async function openSelected() {
 
 function syncProjectInstallButtons() {
   const main = modal.querySelector<HTMLButtonElement>('[data-cmd="detailInstall"]');
-  if (main) main.disabled = !!project.targetPending || (project.payload.type !== "modpack" && !project.payload.packId);
+  if (main) {
+    main.disabled = (project.info.installed && !project.info.newer) || !!project.targetPending || (project.payload.type !== "modpack" && !project.payload.packId);
+    const label=main.querySelector("span");
+    if (label) label.textContent=project.info.newer ? "Обновить" : project.info.installed ? "Установлено" : "Установить";
+  }
   modal.querySelectorAll<HTMLElement>("[data-version-row]").forEach(row => {
     const version = project.info.versions[Number(row.dataset.versionRow)];
     const button = row.querySelector<HTMLButtonElement>("button");
     row.classList.toggle("unavailable", !version?.compatible);
-    if (button) button.disabled = !!project.targetPending || !version?.compatible;
+    if (button?.dataset.cmd?.startsWith("detailInstall:")) button.disabled = !!project.targetPending || !version?.compatible;
   });
 }
 
@@ -2665,22 +2737,19 @@ async function changeProjectTarget(input: HTMLInputElement) {
   setCustomSelectDisabled(input, true);
   syncProjectInstallButtons();
   try {
-    const info = await call("getCatalogProjectDetails", payload);
+    const info = await combinedDetails(current.item,payload);
     if (!input.isConnected || !modal.open || project !== current) return;
-    const compatibility = new Map(info.versions.map((version: any) => [String(version.id), version.compatible]));
-    for (const version of current.info.versions) {
-      version.compatible = compatibility.get(String(version.id)) === true;
-    }
+    current.info.versions = info.versions;
+    current.info.entries = info.entries;
     current.payload = payload;
     current.info.installed = info.installed;
+    current.info.newer = info.newer;
     current.info.compatibilityConfirmed = info.compatibilityConfirmed;
-    const known = new Set(current.info.versions.map((version: any) => String(version.id)));
-    current.info.versions.push(...info.versions.filter((version: any) =>
-      version.compatible && !known.has(String(version.id))));
+
     rememberProjectEvidence({ ...info, ...payload });
     const check = modal.querySelector<HTMLInputElement>("#version-compatible");
     if (check) check.disabled = !payload.packId;
-    if (current.tab === "versions" && current.onlyForMyPack) versionRows();
+    if (current.tab === "versions") versionRows();
   } catch (error) {
     if (input.isConnected && modal.open && project === current) {
       const select = input.closest("[data-pack-select]");
@@ -2696,6 +2765,7 @@ async function changeProjectTarget(input: HTMLInputElement) {
 
 document.addEventListener("change", e => {
   const t = e.target as HTMLInputElement;
+  if (t.id === "version-provider" && project?.tab === "versions") versionRows();
   if (t.id === "detail-target")
     void changeProjectTarget(t);
   if (t.id === "batch-target") {
@@ -2712,11 +2782,38 @@ function readFilters() {
 function syncCoverGlow() {
   const p = currentPack();
   const src = p ? (p.cover ? packCoverUrl(p) : packIconImageUrl(p)) : "";
-  applyAdaptiveGlow(src, store.state.color, store.state.adaptiveGlow !== false);
+  applyAdaptiveGlow(src, document.documentElement.style.getPropertyValue("--accent") || store.state.color, store.state.adaptiveGlow !== false);
+}
+
+let sampledSkin = "";
+let sampledColor: string | null = null;
+let accentRequest = 0;
+
+function syncAccent() {
+  const st = store.state;
+  const url = st.accentMode === "skin" ? currentUser()?.skinUrl || "" : "";
+  const request = ++accentRequest;
+  const { color, end } = resolveAccent(st, url && url === sampledSkin ? sampledColor : null);
+  applyAccent(color, end);
+  if (!url || (url === sampledSkin && sampledColor)) return;
+  void extractDominantColor(url).then(tone => {
+    if (request !== accentRequest || store.state.accentMode !== "skin" || currentUser()?.skinUrl !== url) return;
+    sampledSkin = url;
+    sampledColor = tone;
+    applyAccent(tone || store.state.color);
+    syncCoverGlow();
+  });
+}
+
+function markAccentPreset(color: string, end: string) {
+  const selected = matchPreset(color, store.state.accentMode === "gradient" ? end : undefined);
+  content.querySelectorAll<HTMLElement>("[data-accent-preset]").forEach(button =>
+    button.setAttribute("aria-pressed", String(button.dataset.accentPreset === selected?.stops[0])));
 }
 
 function previewColor(color: string) {
-  applyAccent(color);
+  markAccentPreset(color, store.state.accentEnd);
+  applyAccent(color, store.state.accentMode === "gradient" ? store.state.accentEnd : color);
   const picker = document.querySelector<HTMLInputElement>("#set-color");
   const hex = document.querySelector<HTMLInputElement>("#set-color-hex");
   if (picker && picker.value !== color) picker.value = color;
@@ -2732,9 +2829,10 @@ async function updateSettings(patch: Record<string, unknown>, repaint = false) {
   const saved = call("saveSettings",patch);
   Object.assign(store.state, patch);
   if (typeof patch.color === "string") previewColor(patch.color);
+  if (patch.accentMode !== undefined || patch.accentEnd !== undefined) syncAccent();
   if (typeof patch.motion === "boolean") document.body.classList.toggle("still", !patch.motion);
   if (typeof patch.lowSpec === "boolean") document.body.classList.toggle("low-spec", patch.lowSpec);
-  if (patch.adaptiveGlow !== undefined || patch.color !== undefined) syncCoverGlow();
+  if (patch.adaptiveGlow !== undefined || patch.color !== undefined || patch.accentMode !== undefined) syncCoverGlow();
   if (repaint && store.page === "Settings") paintPage();
   try {
     await saved;
@@ -2746,6 +2844,7 @@ async function updateSettings(patch: Record<string, unknown>, repaint = false) {
 
 function saveSetting(input: HTMLInputElement) {
   const field = input.id.slice(4);
+  if (field === "accentEnd") return void updateSettings({accentEnd: input.value});
   if (field === "color" || field === "color-hex") {
     const color = input.value.trim().toLowerCase();
     if (!/^#[a-f0-9]{6}$/.test(color)) {
@@ -2774,20 +2873,21 @@ const choiceRevision = {select:0,account:0};
 async function chooseCurrent(command: "select" | "account", id: string) {
   const revision = ++choiceRevision[command];
   const page = store.page;
-  await call(command,id);
+  const selection = await call(command,id);
   if (revision !== choiceRevision[command]) return;
   if (command === "account") {
     store.state.active = id;
     store.accountPopoverOpen = false;
   } else {
     store.state.current = id;
+    store.state.catalogInstalled = Array.isArray(selection) ? selection : [];
     syncCoverGlow();
     if (page === "Compass" && store.page === page) {
       if (store.filter.compatibleOnly) {
         store.filter.page = 0;
         return runCatalogSearch();
       }
-      return;
+      return updateCatalogGrid();
     }
     if (store.page === page) {
       store.fileQuery = "";
@@ -3214,7 +3314,7 @@ async function act(code: string) {
     case "source":
     case "sort":
       readFilters();
-      if (cmd === "source") store.filter.category = "";
+      if (cmd === "source") localStorage.setItem("catalog-source", store.filter.source);
       store.filter.page = 0;
       return runCatalogSearch();
     case "dir":
@@ -3247,6 +3347,18 @@ async function act(code: string) {
       project.onlyForMyPack = false;
       await detailTab("versions");
       return;
+    case "detailSource": {
+      const prev = project;
+      const row = prev.info.entries[Number(arg)]?.item;
+      if (!row) return;
+      await showProjectInfoModal({...row,alternative:prev.info.entries.find((e:any)=>e.item.source!==row.source)?.item},prev.argCmd,prev.payload.packId);
+      if (project !== prev) {
+        project.manualSource = row.source;
+        project.onlyForMyPack = prev.onlyForMyPack;
+        if (project.tab === "versions") await detailTab("versions");
+      }
+      return;
+    }
     case "detailTab": await detailTab(arg); return;
     case "moreChanges":
       if (!modal.open || !project || project.tab !== "changes") return;
@@ -3274,15 +3386,28 @@ async function act(code: string) {
     case "detailInstall":{
      if (!project || project.targetPending) return;
      const current = project;
-     const payload = current.payload;
-     const versionId = arg ? current.info.versions[Number(arg)]?.id : undefined;
+     const before = current.payload;
+     const row = arg ? current.info.versions[Number(arg)] : current.info.newer;
+     const preferred = val("version-provider") || current.manualSource;
+     const version = row?.variants?.find((v:any)=>v.source===preferred && v.compatible) || row;
+     if (version && !version.compatible) return;
+     if (current.info.installed && !version) return notify("Уже установлено","info");
+     const manual = current.info.entries.find((entry:any)=>entry.item.source===current.manualSource);
+     const chosen = version ? {source:version.source,key:version.key,versionId:version.id} :
+       manual ? pickRelease({versions:mergeVersions([manual])}) : pickRelease(current.info);
+     const payload = {...before,...chosen};
+     const versionId = chosen?.versionId;
+     if (!chosen && current.info.versions.length) {
+       await detailTab("versions");
+       notify("Выберите версию для установки.","info"); return;
+     }
      if (payload.type !== "modpack") {
        const target = store.state.packs.find(pack => pack.id === payload.packId);
        if (!target) { notify("Сначала выберите сборку для установки.", "info"); return; }
-       const [check] = await checkCatalogProjects(target, [payload]);
+       const [check] = await checkCatalogProjects(target, [payload],false);
        const reason = reasonForProject(payload, target, check);
-       if (reason.status !== "ok") { notify(reason.text || reason.badge, "info"); return; }
-       if (project !== current || !modal.open || current.payload !== payload) return;
+       if (reason.status !== "ok" && !(version && check.installed)) { notify(reason.text || reason.badge, "info"); return; }
+       if (project !== current || !modal.open || current.payload !== before) return;
      }
      message = await call("enqueue", { ...payload, versionId });
      if(message)modal.close();else return;
@@ -3292,7 +3417,7 @@ async function act(code: string) {
     case "batchRemove": {
       const item = selectedItems()[Number(arg)];
       if (!item) return;
-      store.catalogSelected.delete(item.source + ":" + item.key);
+      store.catalogSelected.delete(canonical(idOf(item)));
       syncCatalogSelection();
       if (store.catalogSelected.size) selectedRows();
       else selectedModal.close();
@@ -3308,7 +3433,8 @@ async function act(code: string) {
       const checks = selectedModal.open ? undefined : await checkCatalogProjects(target, rows);
       const reasons = rows.map((item, i) => checks
         ? reasonForProject(item, target, checks[i]) : selectedProjectReason(item, target));
-      const available = rows.filter((_, i) => reasons[i].status === "ok");
+      const available = rows.flatMap((item,i) => reasons[i].status === "ok" ?
+        [{...item,...(checks?.[i] || batchChecks.get(batchCheckKey(item,target)))?.choice}] : []);
       if (!available.length) {
         if (reasons.length === 1) notify(reasons[0].text || reasons[0].badge, "info");
         else notify("Для выбранной сборки подходящих файлов нет. Откройте список, чтобы увидеть причины.", "info");
@@ -3316,11 +3442,12 @@ async function act(code: string) {
       }
       message = await call("enqueueBatch", {
         packId: target.id,
-        items: available.map(({source,key,type,name})=>({source,key,type,name})),
+        items: available.map(({source,key,type,name,versionId})=>({source,key,type,name,versionId})),
       });
       if (!message) return;
       if (selectedModal.open) selectedModal.close();
-      clearCatalogSelection();
+      for (const item of available) store.catalogSelected.delete(canonical(idOf(item)));
+      syncCatalogSelection();
       notify(String(message), "success");
       return;
     }
@@ -3342,21 +3469,32 @@ async function act(code: string) {
       const src = item.source || store.filter.source;
       const type = store.filter.type;
       const p = currentPack();
-      if (type !== "modpack") {
+      let choice;
+      if (item.alternative && (type==="modpack" || p)) {
+        const info = await combinedDetails(item,{type,source:src,packId:p?.id});
+        if (info.installed) return notify("Уже установлено","info");
+        choice = pickRelease(info);
+        if (!choice) return showProjectInfoModal(item,"enqueue:"+arg,p?.id);
+      }
+      if (type !== "modpack" && !choice) {
         if (!p) { notify("Сначала создайте сборку для установки.", "info"); return; }
         const ref = { source: src, type, key: item.key };
         rememberProjectEvidence({ ...item, ...ref });
         const [check] = await checkCatalogProjects(p, [ref]);
         const reason = reasonForProject(ref, p, check);
         if (reason.status !== "ok") {
+          if (reason.status === "incompatible" && p.loader !== "vanilla")
+            return showProjectInfoModal(item,"enqueue:"+arg,p.id);
           notify(reason.text || reason.badge, "info");
           return;
         }
+        choice=check.choice;
       }
       message = await call("enqueue", {
         source: src,
         type,
         key: item.key,
+        ...choice,
         name: item.name,
         packId: p?.id,
         cover:
@@ -3706,6 +3844,17 @@ async function act(code: string) {
       await call(cmd,user.id);
       break;
     }
+    case "accentPreset": {
+      const preset = matchPreset(arg);
+      if (!preset || store.state.accentMode === "skin") return;
+      const color = preset.stops[0];
+      if (store.state.accentMode === "solid") return updateSettings({color});
+      const accentEnd = preset.stops[preset.stops.length - 1];
+      const picker = document.querySelector<HTMLInputElement>("#set-accentEnd");
+      if (picker) picker.value = accentEnd;
+      return updateSettings({color, accentEnd});
+    }
+    case "setAccentMode": return updateSettings({accentMode:arg}, true);
     case "accent": return updateSettings({color:arg});
     case "setTheme": return updateSettings({theme:arg},true);
     case "setDensity": return updateSettings({density:arg},true);
@@ -3724,7 +3873,7 @@ async function act(code: string) {
         : Number(arg)},true);
     case "reset":
       return updateSettings({
-        theme: "night", color: defaults.color, adaptiveGlow:true, density:"default",
+        theme: "night", color: defaults.color, accentMode: defaults.accentMode, accentEnd: defaults.accentEnd, adaptiveGlow:true, density:"default",
         fontStyle:"sans", motion:true, lowSpec:false, bgOpacity:0.24, backupLimit:10,
       },true);
     case "pickDefaultJava": {
@@ -3990,8 +4139,14 @@ api.onWindowState?.(({ maximized }: { maximized: boolean }) => {
   store.maximized = maximized;
 });
 
-api.onPlayingState?.(({ playing, packId }: { playing: boolean; packId?: string }) => {
+api.onPlayingState?.(({ playing, packId, userId, lastPlayedAt }: {
+  playing: boolean; packId?: string; userId?: string; lastPlayedAt?: string;
+}) => {
   if (store.state) {
+    if (playing && userId && lastPlayedAt) {
+      const player = store.state.users.find(user => user.id === userId);
+      if (player) player.lastPlayedAt = lastPlayedAt;
+    }
     store.state.playing = playing;
     store.state.playingPackId = playing ? packId : undefined;
   }
@@ -4545,6 +4700,14 @@ window.addEventListener("drop", (e) => {
 
 document.addEventListener("input", (e) => {
   const t = e.target as HTMLInputElement;
+  if (t.id === "query") {
+    clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(()=>{ if (t.isConnected && store.page === "Compass") void act("search"); },300);
+  }
+  if (t.id === "set-accentEnd") {
+    applyAccent(store.state.color, t.value);
+    markAccentPreset(store.state.color, t.value);
+  }
   if ((t.id === "set-color" || t.id === "set-color-hex") && /^#[a-f0-9]{6}$/i.test(t.value.trim())) {
     previewColor(t.value.trim().toLowerCase());
   }

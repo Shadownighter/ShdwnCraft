@@ -1,11 +1,11 @@
 {
   "name": "shdwncraft",
-  "version": "1.0.0",
-  "description": "Персональный лаунчер Minecraft Java Edition",
+  "version": "1.1.0",
+  "description": "Лаунчер Minecraft Java Edition для Windows с управлением сборками, общим каталогом Modrinth и CurseForge и редактором скинов",
   "main": "out/main.cjs",
   "scripts": {
     "test": "tsx --test tests/*.test.ts && runtime\\python.exe -I -B tests/check.py && runtime\\python.exe -I -B tests/providers.py",
-    "build": "tsc --noEmit && vite build --base=./ && esbuild src/main.ts src/preload.ts --bundle --platform=node --packages=external --outdir=out --out-extension:.js=.cjs --format=cjs",
+    "build": "tsc --noEmit && vite build --base=./ && node build-main.cjs",
     "start": "npm run build && electron .",
     "win": "npm run build && electron-builder --win --x64 --dir --publish never && node setup.cjs",
     "smoke": "node tests/smoke.cjs",

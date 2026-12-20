@@ -1,3 +1,4 @@
+import { canonical, labels } from "../catalog-sources";
 import { remoteImageUrl } from "../description";
 import { getCompatibilityReason } from "../../catalog-compatibility";
 import { Button, Tabs, esc } from "../components";
@@ -121,7 +122,7 @@ export function renderCatalog(): string {
       </div>
     </div>
     <div class="catalog-search-row">
-      <input id="query" class="ui-input grow" placeholder="Поиск по названию или ключевым словам…" value="${esc(f.query)}">
+      <input id="query" class="ui-input grow" placeholder="Поиск по названию, словам или ID CurseForge…" value="${esc(f.query)}">
       <div class="catalog-sort">${createCustomSelect(
         "sort",
         "Сортировка",
@@ -137,7 +138,7 @@ export function renderCatalog(): string {
       <div class="catalog-source">${createCustomSelect(
         "source",
         "Источник",
-        { mr: "Modrinth", cf: "CurseForge" },
+        { all: "Все источники", mr: "Modrinth", cf: "CurseForge" },
         f.source,
         { showLabel: false },
       )}</div>
@@ -151,7 +152,8 @@ export function renderCatalog(): string {
 export function renderCatalogResults(loading: boolean, error: string): string {
   const f = store.filter;
   const p = currentPack();
-  const favSet = new Set(store.state.favoriteProjects || []);
+  const installed = new Set((store.state.catalogInstalled || []).map(canonical));
+  const favSet = new Set((store.state.favoriteProjects || []).map(canonical));
   if (loading) {
     const card = `<div class="catalog-card-skeleton catalog-skeleton" aria-hidden="true">
       <div class="catalog-skeleton-cover"></div>
@@ -163,7 +165,7 @@ export function renderCatalogResults(loading: boolean, error: string): string {
   const vanillaMods = f.type === "mod" && f.compatibleOnly && p?.loader === "vanilla";
   const visible = vanillaMods ? [] : f.favoritesOnly
     ? store.results.filter((x) =>
-        favSet.has(`${x.source || f.source}:${x.key}`),
+        favSet.has(canonical(`${x.source || f.source}:${x.key}`)),
       )
     : store.results;
 
@@ -175,7 +177,8 @@ export function renderCatalogResults(loading: boolean, error: string): string {
           .map((x, vi) => {
             const idx = store.results.indexOf(x);
             const src = x.source || f.source;
-            const isFav = favSet.has(`${src}:${x.key}`);
+            const present = installed.has(canonical(src+":"+x.key));
+            const isFav = favSet.has(canonical(`${src}:${x.key}`));
             const cover = remoteImageUrl(x.gallery) || remoteImageUrl(x.image);
             const badgeLoaders = (x.loaders || []).slice(0, 2).map(loaderLabel);
             const iconSrc = remoteImageUrl(x.image);
@@ -204,12 +207,13 @@ export function renderCatalogResults(loading: boolean, error: string): string {
                     ${x.author ? `<small>от ${esc(x.author)}</small>` : ""}
                   </div>
                 </div>
+                <div class="provider-line">${labels(x)}</div>
                 <p class="cut-2 grow">${esc(x.desc)}</p>
                 <div class="split">
                   <small>↓ ${Intl.NumberFormat("ru", { notation: "compact" }).format(x.count || 0)}</small>
                   <div class="row" style="gap:6px">
                     ${Button({ cmd: `projInfo:${idx}`, label: "Подробнее" })}
-                    ${Button({ cmd: `enqueue:${idx}`, label: "Установить", ico: "Download", variant: "primary" })}
+                    ${Button({ cmd: `enqueue:${idx}`, label: present ? "Установлено" : "Установить", disabled:present, ico: present?"Check":"Download", variant: "primary" })}
                   </div>
                 </div>
               </div>
@@ -220,15 +224,15 @@ export function renderCatalogResults(loading: boolean, error: string): string {
     : `<div class="empty">${store.searched ? "Ничего не найдено по выбранным фильтрам." : "Загружаем каталог…"}</div>`;
 
   const pager =
-    store.searched && visible.length
+    store.searched && (visible.length || f.page || store.catalogMore)
       ? `<div class="split">
           ${f.page > 0 ? Button({ cmd: "prev", label: "Назад" }) : "<span></span>"}
           <small>Страница ${f.page + 1}</small>
-          ${store.results.length === 18 ? Button({ cmd: "next", label: "Дальше", ico: "ChevronRight" }) : "<span></span>"}
+          ${store.catalogMore ? Button({ cmd: "next", label: "Дальше", ico: "ChevronRight" }) : "<span></span>"}
         </div>`
       : "";
 
-  return cardsHtml + pager;
+  return (store.catalogNotice ? `<small class="compatibility-reason">${esc(store.catalogNotice)}</small>` : "") + cardsHtml + pager;
 }
 
 export function catalogPauseButton() {

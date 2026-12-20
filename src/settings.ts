@@ -74,6 +74,7 @@ export function readProfileTheme(value: unknown): ProfileTheme | undefined {
 
 export type User = {
   skinName?: string;
+  lastPlayedAt?: string;
   id: string;
   name: string;
   kind: "Microsoft" | "Ely.by" | "Локальный";
@@ -86,6 +87,7 @@ export type LaunchRecord = {
   mc: string;
   loader: string;
   user: string;
+  userId?: string;
   startedAt: string;
   durationSec: number;
   exitCode: number;
@@ -102,6 +104,8 @@ export type State = VersionFilters & {
   current: string;
   active: string;
   color: string;
+  accentMode: "solid" | "gradient" | "skin";
+  accentEnd: string;
   motion: boolean;
   theme?: ThemeId;
   lowSpec?: boolean;
@@ -129,6 +133,8 @@ export const defaults: State = {
   current: "",
   active: "",
   color: "#9d7bff",
+  accentMode: "solid",
+  accentEnd: "#2dd4bf",
   motion: true,
   theme: "night",
   lowSpec: false,
@@ -304,7 +310,7 @@ export function normalizeState(raw: Record<string, unknown>): State {
           accountId: typeof p.accountId === "string" ? p.accountId : "",
         }))
     : [];
-  const users = Array.isArray(raw.users)
+  const users: User[] = Array.isArray(raw.users)
     ? raw.users.filter(
         (u): u is User =>
           !!u &&
@@ -312,7 +318,8 @@ export function normalizeState(raw: Record<string, unknown>): State {
           typeof (u as User).id === "string" &&
           typeof (u as User).name === "string" &&
           ["Microsoft", "Ely.by", "Локальный"].includes((u as User).kind),
-      ).map(({ id, name, kind, skinName }) => ({ id, name, kind,
+      ).map(({ id, name, kind, skinName, lastPlayedAt }) => ({ id, name, kind,
+        ...(typeof lastPlayedAt === "string" && Number.isFinite(Date.parse(lastPlayedAt)) ? {lastPlayedAt} : {}),
         ...(typeof skinName==="string" ? {skinName:skinName.slice(0,100)} : {}) }))
     : [];
   const favoriteProjects = Array.isArray(raw.favoriteProjects)
@@ -321,6 +328,13 @@ export function normalizeState(raw: Record<string, unknown>): State {
   const history = Array.isArray(raw.history)
     ? (raw.history.slice(0, 50) as LaunchRecord[])
     : [];
+  // Старый журнал содержал только ник и время начала подготовки игры.
+  for (const user of users) {
+    if (user.lastPlayedAt || users.some(other => other !== user && other.name === user.name)) continue;
+    const previous = history.find(row => row && !row.userId && row.user === user.name &&
+      row.exitCode === 0 && typeof row.startedAt === "string" && Number.isFinite(Date.parse(row.startedAt)));
+    if (previous) user.lastPlayedAt = previous.startedAt;
+  }
   const closeAction: CloseAction = raw.closeAction === "quit" ? "quit" : "tray";
   const launchAction: LaunchAction =
     raw.launchAction === "keep" || raw.launchAction === "quit"
@@ -360,6 +374,9 @@ export function normalizeState(raw: Record<string, unknown>): State {
     current: currentId,
     active: activeId,
     color,
+    accentMode: raw.accentMode === "gradient" || raw.accentMode === "skin" ? raw.accentMode : "solid",
+    accentEnd: typeof raw.accentEnd === "string" && /^#[a-f0-9]{6}$/i.test(raw.accentEnd)
+      ? raw.accentEnd : defaults.accentEnd,
     motion: raw.motion === undefined ? true : !!raw.motion,
     theme,
     lowSpec: !!raw.lowSpec,

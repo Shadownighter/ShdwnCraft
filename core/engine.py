@@ -10,19 +10,12 @@ from archive_security import archive_target
 from urllib3.util.retry import Retry
 from urllib3.exceptions import ProtocolError
 
-LAUNCHER_VERSION = "1.0.0"
-
-SHDWNCRAFT_MS_CLIENT_ID = (
-    os.getenv("SHDWNCRAFT_MS_CLIENT_ID", "").strip()
-    or "2a1a56a8-3597-4ef9-9107-c286f3def4c9"
-)
-
+LAUNCHER_VERSION = "1.1.0"
 
 def ms_client_id() -> str:
     return (
         os.getenv("SHDWNCRAFT_MS_CLIENT_ID", "").strip()
         or os.getenv("SHD_MSA_ID", "").strip()
-        or SHDWNCRAFT_MS_CLIENT_ID
     )
 
 # Bound all provider requests, including calls from the launcher library.

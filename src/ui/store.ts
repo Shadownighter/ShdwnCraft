@@ -94,6 +94,7 @@ export type StorageInfo = {
 };
 
 export type AppState = Omit<State, "packs" | "users"> & {
+  catalogInstalled?: string[];
   packs: (Pack & { recommended: number; modCount?: number; autoIconUrl?: string })[];
   users: (State["users"][number] & { skinUrl?: string; headUrl?: string })[];
   defaultSteveUrl?: string;
@@ -102,7 +103,6 @@ export type AppState = Omit<State, "packs" | "users"> & {
   version: string;
   ms: boolean;
   ely: boolean;
-  cf: boolean;
   releases: boolean;
   discordConfigured?: boolean;
   dataDir:string;
@@ -162,6 +162,8 @@ export const store = {
   featured: [] as any[],
   featuredIndex: 0,
   results: [] as any[],
+  catalogNotice: "",
+  catalogMore: false,
   searched: false,
   working: false,
   maximized: false,
@@ -179,7 +181,7 @@ export const store = {
   lastProgress: { text: "" } as ProgressPayload,
   queue: [] as QueueItem[],
   filter: {
-    source: "mr",
+    source: typeof localStorage !== "undefined" && ["mr","cf"].includes(localStorage.getItem("catalog-source") || "") ? localStorage.getItem("catalog-source")! : "all",
     query: "",
     type: "modpack",
     category: "",

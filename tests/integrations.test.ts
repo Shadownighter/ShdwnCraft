@@ -17,32 +17,32 @@ test("Проверка канала и формата приложения", () 
     assert.throws(() => checked("SHD_RELEASES", invalid));
   assert.equal(checked("SHD_RELEASES", " MyTeam/My-repo "), "MyTeam/My-repo");
   assert.throws(() => checked("SHD_MSA_ID", "incorrect"));
-  assert.throws(() => checked("SHD_CF_KEY", "a\rb"));
+  assert.throws(() => checked("SHD_MSA_ID", "a\rb"));
   assert.equal(DEFAULT_INTEGRATIONS.SHD_ELY_ID, "shdwncraft");
   assert.equal(DEFAULT_INTEGRATIONS.SHD_RELEASES, "Shadownighter/ShdwnCraft");
 });
 
 test("Обновление только заполненных полей и защита каждого значения", () => {
-  const old = { SHD_CF_KEY: "existing" };
+  const old = { SHD_MSA_ID: "existing" };
   assert.deepEqual(
     configure(
       old,
-      { SHD_CF_KEY: "", SHD_ELY_ID: "example" },
+      { SHD_MSA_ID: "", SHD_ELY_ID: "example" },
       (v) => "protected:" + v,
     ),
-    { SHD_CF_KEY: "existing", SHD_ELY_ID: "protected:example" },
+    { SHD_MSA_ID: "existing", SHD_ELY_ID: "protected:example" },
   );
   assert.throws(() =>
-    configure(old, { SHD_CF_KEY: "fixture", SHD_RELEASES: "bad" }, (v) => v),
+    configure(old, { SHD_MSA_ID: "12345678-abcd-abcd-abcd-123456789012", SHD_RELEASES: "bad" }, (v) => v),
   );
-  assert.deepEqual(old, { SHD_CF_KEY: "existing" });
+  assert.deepEqual(old, { SHD_MSA_ID: "existing" });
 });
 
 test("Рабочий процесс получает только нужные параметры", () => {
   const env = {
     shd_ely_secret: "fixture",
     Path: "test",
-    SHD_CF_KEY: "fixture",
+    SHD_CF_KEY: "fixture", CURSEFORGE_API_KEY: "fixture",
     SHD_RELEASES: "none",
   };
   const run = (cmd: string, kind = "") =>
@@ -53,7 +53,7 @@ test("Рабочий процесс получает только нужные �
     SHD_MSA_ID: "SHD_MSA_ID",
   });
   for (const c of [
-    "install",
+    "install", "search", "import", "projectDetails",
     "projectInfo",
     "checkUpdates",
     "updateMods",
@@ -61,7 +61,7 @@ test("Рабочий процесс получает только нужные �
     "modVersions",
     "switchModVersion",
   ]) {
-    assert.deepEqual(run(c), { Path: "test", SHD_CF_KEY: "SHD_CF_KEY" });
+    assert.deepEqual(run(c), { Path: "test" });
   }
   assert.deepEqual(run("export"), { Path: "test" });
   assert.deepEqual(run("auth", "Ely.by"), {

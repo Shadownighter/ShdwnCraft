@@ -21,6 +21,8 @@ ShdwnCraft/
 ├─ tests/              # TS-тесты, Python-тесты, Playwright smoke, Windows PS1
 ├─ runtime.py          # Сборка встроенного Windows Python 3.13 + wheels по SHA-256
 ├─ wheels.json         # Зафиксированные хэши колёс PyPI
+├─ build-main.cjs      # Сборка основного процесса и preload
+├─ worker/curseforge.mjs  # Прокси каталога CurseForge
 ├─ setup.cjs           # Генератор uninstall-files.nsh, вызов NSIS, latest.yml, SHA256SUMS
 └─ setup.nsi           # Сценарий установщика NSIS 3
 ```
@@ -39,23 +41,19 @@ ShdwnCraft/
 
 | Команда | Назначение |
 |---|---|
-| `npm test` | Запуск 9 TypeScript-тестов и 12 Python-тестов через `runtime\python.exe` |
+| `npm test` | Проверки TypeScript через `tsx` и Python через `runtime\python.exe` |
 | `npm run build` | Проверка типов `tsc --noEmit`, сборка UI (`vite`) и `main`/`preload` (`esbuild`) |
 | `npm start` | Сборка и запуск Electron в режиме разработки |
 | `npm run smoke` | Автотест UI + IPC в Playwright (можно задать `SHD_TEST_APP` для `app.asar`) |
 | `npm run win` | Полная сборка `ShdwnCraft-Setup-<версия>.exe`, `latest.yml` и `SHA256SUMS` |
 | `./tests/windows.ps1 -Setup .\ShdwnCraft-Setup-<версия>.exe` | Проверка установщика, встроенного Python, окна и удаления в тестовой среде |
 
-## 4. Что остаётся проверить перед публичным выпуском 1.0.0
+## 4. Подготовка выпуска 1.1.0
 
-1. **Регистрация собственных приложений OAuth и API:**
-   - **Microsoft Azure:** зарегистрировать Public Client (`http://localhost:38643/`), получить одобрение доступа к Minecraft Services, проверить живой вход в разделе «Аккаунты» с `SHD_MSA_ID`.
-   - **Ely.by (опционально):** получить `SHD_ELY_ID` / `SHD_ELY_SECRET` и проверить вход; для поддержки скинов и серверов Ely.by потребуется подключение authlib-injector в `core/engine.py`.
-   - **CurseForge (опционально):** получить ключ `SHD_CF_KEY` и проверить поиск/установку модов и модпаков на живом API.
-2. **Публичный канал обновлений (GitHub Releases):**
-   - Создать собственный репозиторий (например, `Shadownighter/ShdwnCraft`) и указать его в `Настройки → Подключения` (или через переменную среды).
-   - Поднять версию в `package.json` и `package-lock.json` до `1.0.0`, а также константу `LAUNCHER_VERSION` / `UA` в `core/engine.py` и `core/catalog.py`.
-3. **Подпись кода (Authenticode) и выпуск:**
-   - Подписать `release\win-unpacked\ShdwnCraft.exe` и итоговый `ShdwnCraft-Setup-1.0.0.exe` сертификатом подписи кода (чтобы убрать предупреждение SmartScreen и обеспечить проверку издателя в `electron-updater`).
-   - Пересчитать `latest.yml` (SHA-512) и `SHA256SUMS` (SHA-256) **строго после финальной подписи EXE**.
-   - Загрузить `ShdwnCraft-Setup-1.0.0.exe`, `latest.yml` и `SHA256SUMS` в GitHub Releases и проверить автоматическое обновление с `1.0.0-rc.1` на `1.0.0`.
+- Скрипт `build-main.cjs` читает публичные идентификаторы Microsoft и Discord из окружения, `.env` и `.env.local`. Для входа Microsoft проверьте одобрение приложения и авторизацию в собранной версии.
+- Код прокси CurseForge находится в `worker/curseforge.mjs`. Секрет `CURSEFORGE_API_KEY` храните только в Cloudflare. Перед выпуском проверьте поиск и установку через рабочий адрес из `core/catalog.py`.
+- Канал обновления по умолчанию — `Shadownighter/ShdwnCraft`. Ветка и тег релиза должны указывать на проверенный коммит.
+- `npm run win` собирает приложение локально и создаёт в корне установщик, `latest.yml` и `SHA256SUMS`. При изменении или подписи установщика пересчитайте обе контрольные суммы и размер в метаданных.
+- Проверьте установку поверх 1.0.0 на тестовом профиле. После публикации проверьте обновление из установленной версии 1.0.0.
+
+Пошаговые команды CMD приведены в [инструкции по выпуску](PUBLISH-WINDOWS.md).

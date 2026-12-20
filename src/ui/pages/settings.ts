@@ -7,6 +7,7 @@ import {
   fmtBytes,
 } from "../components";
 import { icon } from "../icons";
+import { ACCENT_SWATCHES, presets, gradient, matchPreset } from "../palette";
 import { store } from "../store";
 import { ramLimit } from "../../settings";
 import type { UpdateState } from "../../main";
@@ -23,15 +24,6 @@ const THEME_CARDS: {
   { id: "obsidian", label: "Обсидиан", bg: "#050509", surface: "#11101d", accent: "#68f0ff" },
   { id: "graphite", label: "Графит", bg: "#121215", surface: "#202025", accent: "#d5d7e6" },
   { id: "charcoal", label: "Уголь", bg: "#0e0e11", surface: "#1d1d22", accent: "#f4be6a" },
-];
-
-const ACCENT_SWATCHES = [
-  "#9d7bff",
-  "#44e2ed",
-  "#5be0a8",
-  "#f4be6a",
-  "#f472b6",
-  "#60a5fa",
 ];
 
 const RAM_PRESETS = [0, 4096, 6144, 8192];
@@ -101,18 +93,32 @@ export function renderSettings(update: UpdateState): string {
         ).join("")}
       </div>
 
-      <div class="setting-row">
-        <div class="stack" style="gap:2px">
-          <strong style="font-size:13px">Свой цвет</strong>
-          <small>Основной цвет кнопок и подсветки</small>
+      <div class="setting-row accent-settings" id="accent-settings">
+        <div class="accent-heading">
+          <strong>Свой цвет</strong>
+          ${Segmented([
+            { id: "gradient", label: "Градиент" },
+            { id: "solid", label: "Сплошной" },
+            { id: "skin", label: "В тон скина" },
+          ], st.accentMode, "setAccentMode")}
         </div>
-        <div class="row" style="gap:6px">
+        <div class="accent-controls">
+          <span class="accent-preview" aria-hidden="true"></span>
+          ${st.accentMode !== "gradient" ? "" : presets.map(({name, stops}) =>
+            `<button type="button" data-cmd="accentPreset:${stops[0]}" data-accent-preset="${stops[0]}"
+              title="${name}" aria-label="${name}"
+              aria-pressed="${matchPreset(st.color, st.accentEnd)?.stops === stops}"
+              style="background:${gradient(stops)}"></button>`).join("")}
+          ${st.accentMode === "skin" ? `<small id="accent-skin-hint">Цвет текущего скина. Если скин недоступен, останется выбранный цвет.</small>`
+            : st.accentMode === "gradient" ? `
+            <label>Начало <input id="set-color" type="color" value="${esc(st.color)}" class="color-picker-btn auto-setting"></label>
+            <label>Конец <input id="set-accentEnd" type="color" value="${esc(st.accentEnd)}" class="color-picker-btn auto-setting"></label>` : `
           ${ACCENT_SWATCHES.map(
             (hex) =>
               `<button type="button" data-cmd="accent:${hex}" class="color-dot ${st.color.toLowerCase() === hex ? "is-active" : ""}" style="background:${hex}" title="${hex}"></button>`,
           ).join("")}
           <input id="set-color-hex" class="ui-input hex-input" maxlength="7" value="${esc(st.color)}" aria-label="Свой цвет">
-          <input id="set-color" type="color" value="${esc(st.color)}" class="color-picker-btn auto-setting" title="Выбрать свой цвет">
+          <input id="set-color" type="color" value="${esc(st.color)}" class="color-picker-btn auto-setting" title="Выбрать свой цвет">`}
         </div>
       </div>
 
@@ -298,9 +304,10 @@ export function renderSettings(update: UpdateState): string {
         "set-discordRpc",
         "Статус в Discord",
         st.discordRpc !== false,
-        "Показывать друзьям в Discord, во что вы сейчас играете",
+        "Показывает статус лаунчера и время игры, когда запущен Discord",
         "auto-setting",
       )}
+      ${!st.ms ? "<small>Вход через Microsoft не настроен. Можно использовать локальный профиль.</small>" : ""}
 
       <div class="setting-row">
         <div class="stack" style="gap:2px">

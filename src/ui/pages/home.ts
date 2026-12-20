@@ -1,3 +1,4 @@
+import { formatLastGame } from "../last-game";
 import { PackIcon, packAccentStyle, packOption } from "../pack-icons";
 import { createCustomSelect } from "../select";
 import { AvatarHead, Button, Card, esc, fmtDuration } from "../components";
@@ -7,15 +8,7 @@ import { currentPack, currentUser, loaderLabel, packCoverUrl, store } from "../s
 
 import type {ProfileTheme} from "../../settings";
 import { ramLimit } from "../../settings";
-const presets = [
-  { name: "Северное сияние", stops: ["#0d9488", "#6366f1"] },
-  { name: "Изумрудная тень", stops: ["#090d0b", "#10b981"] },
-  { name: "Призма", stops: ["#ec4899", "#8b5cf6", "#06b6d4", "#10b981"] },
-  { name: "Закат в горах", stops: ["#4c1d95", "#d97706"] },
-  { name: "Киберпанк", stops: ["#1e3a8a", "#db2777"] },
-  { name: "Обсидиан", stops: ["#0f172a", "#334155"] },
-];
-const gradient = (stops: string[]) => `linear-gradient(125deg, ${stops.join(", ")})`;
+import { ACCENT_SWATCHES, presets, gradient, matchPreset } from "../palette";
 const theme = ():ProfileTheme => (store.state as {profileTheme?:ProfileTheme}).profileTheme ||
   {style:"gradient",color:presets[0].stops[0],cover:false,dynamic:false};
 
@@ -55,7 +48,10 @@ export function mountPalette(save:(value:ProfileTheme)=>Promise<boolean>) {
   const input = panel.querySelector<HTMLInputElement>("input[type=color]")!;
   const preview = () => {
     if (draft.style === "skin") sampleSkin(card);
-    const preset = presets.find(p => p.stops[0] === draft.color.toLowerCase());
+    panel.querySelectorAll<HTMLElement>("[data-palette-mode]").forEach(el => {
+      el.hidden = el.dataset.paletteMode !== draft.style;
+    });
+    const preset = matchPreset(draft.color);
     card.style.setProperty("--m1", draft.style === "skin" ? `var(--skin-tone,${draft.color})` : draft.color);
     if (preset && draft.style === "gradient") card.style.setProperty("--player-gradient",gradient(preset.stops));
     else card.style.removeProperty("--player-gradient");
@@ -65,6 +61,7 @@ export function mountPalette(save:(value:ProfileTheme)=>Promise<boolean>) {
     card.classList.toggle("flow",draft.dynamic && draft.style !== "solid");
     panel.querySelectorAll<HTMLElement>("[data-mode],[data-mesh]").forEach(b =>
       b.setAttribute("aria-pressed",String(b.dataset.mode === draft.style || b.dataset.mesh === draft.color.toLowerCase())));
+    input.parentElement!.hidden = draft.style === "skin";
     input.value = draft.color;
     panel.querySelector("output")!.textContent = draft.color.toUpperCase();
     panel.querySelector<HTMLInputElement>("#player-cover")!.checked = draft.cover;
@@ -83,8 +80,8 @@ export function mountPalette(save:(value:ProfileTheme)=>Promise<boolean>) {
     if ((e as ToggleEvent).newState === "closed") { draft = {...theme()}; preview(); }
   };
   const selectColor = (color:string) => {
+    if (draft.style === "skin") return;
     draft.color = color;
-    if (draft.style === "skin") draft.style = "gradient";
     preview();
   };
   input.oninput = () => selectColor(input.value);
@@ -253,7 +250,6 @@ export function renderHome(): string {
     : u?.kind === "Ely.by"
       ? "Профиль Ely.by"
       : "Локальный профиль";
-  const skin = u?.skinUrl ? (u as {skinName?:string}).skinName || u.name : "Стив";
   const status = u?.kind === "Ely.by" || u?.kind === "Microsoft"
     ? `${store.online ? '<b class="player-online">В сети</b>' : "Не в сети"} · ${esc(u.kind)} аккаунт`
     : "Локальный профиль";
@@ -278,14 +274,21 @@ export function renderHome(): string {
     <div popover="auto" id="profile-palette">
       <strong>Цвет фона игрока</strong>
       <div class="player-modes"><button data-mode="gradient">Градиент</button><button data-mode="solid">Сплошной</button><button data-mode="skin">В тон скина</button></div>
-      <div class="row">${presets.map(({name,stops})=>`<button type="button" data-mesh="${stops[0]}" title="${name}" aria-label="${name}" style="background:${gradient(stops)}"></button>`).join("")}
-        <input type="color" aria-label="Свой цвет"><output></output></div>
+      <div class="row">
+      <div class="row" data-palette-mode="gradient" hidden>${presets.map(({name,stops})=>`<button type="button" data-mesh="${stops[0]}" title="${name}" aria-label="${name}" style="background:${gradient(stops)}"></button>`).join("")}
+      </div>
+      <div class="row" data-palette-mode="solid" hidden>
+        ${ACCENT_SWATCHES.map(color => `<button type="button" data-mesh="${color}" title="${color}" aria-label="${color}" style="background:${color}"></button>`).join("")}
+      </div>
+      <small data-palette-mode="skin" hidden style="line-height:28px">Цвет подбирается по скину.</small>
+      <div class="row"><input type="color" aria-label="Свой цвет"><output></output></div>
+      </div>
       <label>Подсветка под обложку<input class="ui-switch" id="player-cover" type="checkbox"></label>
       <label>Динамический градиент<input class="ui-switch" id="player-flow" type="checkbox"></label>
       <div class="split"><button class="ui-btn" id="player-cancel">Отмена</button><button class="ui-btn is-primary" id="player-save">Применить</button></div>
     </div>
     <small class="profile-stats">Сборок: ${st.packs.length} · В игре: ${hours} ч</small>
-    <button class="player-info" data-cmd="nav:Shirt">Текущий скин <span>${esc(skin)}</span></button>
+    <div class="player-info">Последняя игра <span>${formatLastGame(u.lastPlayedAt)}</span></div>
     <div class="player-info status-row-home"><small>Статус</small><span class="player-status">${status}</span></div>
     <div class="profile-actions" data-page-region="home-profile-actions">
       ${Button({

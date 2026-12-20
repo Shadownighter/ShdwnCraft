@@ -100,7 +100,7 @@ contextBridge.exposeInMainWorld("shd", {
   onWindowState: (fn: (state: { maximized: boolean }) => void) =>
     subscribe("win-state", fn),
   onPlayingState: (
-    fn: (state: { playing: boolean; packId?: string }) => void,
+    fn: (state: { playing: boolean; packId?: string; userId?: string; lastPlayedAt?: string }) => void,
   ) => subscribe("playing-state", fn),
   onTraySync: (fn: (payload: TraySyncPayload) => void) =>
     subscribe("tray-sync", fn),

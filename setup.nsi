@@ -7,7 +7,7 @@ Unicode true
 !define Source "release\win-unpacked"
 !endif
 !ifndef Version
-!define Version "1.0.0"
+!define Version "1.1.0"
 !endif
 !define AppKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\ShdwnCraftPersonal"
 Name "ShdwnCraft ${Version}"

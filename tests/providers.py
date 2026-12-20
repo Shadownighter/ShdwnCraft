@@ -127,6 +127,69 @@ versionRange = "[1.19.2,1.20)"
             self.assertEqual(result["id"], "abcd1234")
             self.assertNotIn("client_secret", refresh.call_args.kwargs["data"])
 
+    def test_all_sources_match_and_failure(self):
+        def rows(d, quick):
+            if d["source"] == "mr":
+                return [dict(source="mr",key="abc",name="Same",count=1)]
+            return [dict(source="cf",key="1234",name="Same",count=3,fingerprints=["a"])]
+        with patch.object(catalog,"search",side_effect=rows), patch.object(catalog,"quick_request") as request:
+            request.return_value.status_code=200
+            request.return_value.json.return_value={}
+            result=catalog.combined_search({"sort":"downloads"})
+            self.assertEqual([x["count"] for x in result["rows"]],[3,1])
+            request.return_value.json.return_value={"a":{"project_id":"abc"}}
+            merged=catalog.combined_search({})["rows"]
+            self.assertEqual(len(merged),1)
+            self.assertEqual(merged[0]["alternative"]["key"],"1234")
+        def offline(d, quick):
+            if d["source"]=="cf":
+                raise catalog.Problem("offline")
+            return rows(d,quick)
+        with patch.object(catalog,"search",side_effect=offline):
+            result=catalog.combined_search({})
+            self.assertEqual(result["failed"],["CurseForge"])
+            self.assertEqual(result["rows"][0]["source"],"mr")
+
+    def test_recommend_stable_and_downloadable(self):
+        files=[dict(id=3,releaseType=1,downloadUrl=None), dict(id=2,releaseType=2,downloadUrl="beta"),
+               dict(id=1,releaseType=1,downloadUrl="release")]
+        with patch.object(catalog,"catalog_target_files",return_value=files):
+            self.assertEqual(catalog.recommend(dict(source="cf",key="12"),{})["versionId"],"1")
+
+    def test_manual_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            bad,good=folder/"bad",folder/"good"
+            good.write_bytes(b"correct")
+            bad.write_bytes(b"bad")
+            ref=dict(name="mod.jar",url=None,ref=dict(cf=1,file=2),hashes={"sha1":hashlib.sha1(b"correct").hexdigest()})
+            data="".join(json.dumps(str(f))+"\n" for f in (bad,good))
+            with patch.object(sys,"stdin") as stdin, patch.object(catalog,"event") as event, patch.object(catalog,"progress"):
+                stdin.buffer=io.BytesIO(data.encode())
+                catalog.receive_file(ref,folder/"mod.jar")
+                self.assertEqual(event.call_count,2)
+                self.assertEqual((folder/"mod.jar").read_bytes(),b"correct")
+
+    def test_cf_worker(self):
+        query = dict(source="cf", type="mod", query="AppleSkin", pack={"mc":"1.20.1","loader":"forge"})
+        with patch.object(catalog.requests, "get") as get:
+            get.return_value.status_code = 200
+            get.return_value.json.return_value = {"data":[]}
+            self.assertEqual(catalog.search(query), [])
+            self.assertEqual(get.call_args.args[0], catalog.CF + "mods/search")
+            self.assertTrue(catalog.CF.endswith(".workers.dev/v1/"))
+            self.assertEqual(set(get.call_args.kwargs["headers"]), {"User-Agent"})
+            self.assertEqual(get.call_args.kwargs["params"]["modLoaderType"], 1)
+            self.assertEqual(get.call_args.kwargs["params"]["gameVersion"], "1.20.1")
+            get.return_value.status_code = 403
+            with self.assertRaisesRegex(catalog.Problem, "ID"):
+                catalog.search(query)
+        project = dict(id=248787, name="AppleSkin", gameId=432, classId=6, summary="", downloadCount=1)
+        with patch.object(catalog, "api", side_effect=[project, [{"id":1}]]) as api:
+            self.assertEqual(catalog.search(dict(query, query="#248787"))[0]["name"], "AppleSkin")
+            self.assertEqual(api.call_args_list[0].args[0], "mods/248787")
+            self.assertEqual(api.call_args_list[1].args[0], "mods/248787/files")
+
     def test_cf_file(self):
         with patch.object(
             catalog,
@@ -502,8 +565,10 @@ versionRange = "[1.19.2,1.20)"
             def json(self):
                 return self._data
 
-        # 0. Default Client ID and env override
-        self.assertEqual(engine.SHDWNCRAFT_MS_CLIENT_ID, "2a1a56a8-3597-4ef9-9107-c286f3def4c9")
+        with patch.dict(engine.os.environ, {}, clear=True):
+            self.assertEqual(engine.ms_client_id(), "")
+            engine.os.environ["SHD_MSA_ID"] = "test-id"
+            self.assertEqual(engine.ms_client_id(), "test-id")
         with patch.dict(engine.os.environ, {"SHDWNCRAFT_MS_CLIENT_ID": "override-id"}):
             self.assertEqual(engine.ms_client_id(), "override-id")
 
@@ -522,7 +587,7 @@ versionRange = "[1.19.2,1.20)"
             FakeResp(False, {"error": "authorization_pending"}, status_code=400),
             FakeResp(True, {"access_token": "msa-tok", "refresh_token": "msa-ref"}),
         ]
-        with patch.dict(engine.os.environ, {"SHDWNCRAFT_MS_CLIENT_ID": engine.SHDWNCRAFT_MS_CLIENT_ID}), patch.object(
+        with patch.dict(engine.os.environ, {"SHDWNCRAFT_MS_CLIENT_ID": "test-id"}), patch.object(
             engine.requests, "post", side_effect=post_seq
         ), patch.object(engine.time, "sleep"), patch.object(engine, "event") as ev, patch.object(
             engine, "progress"

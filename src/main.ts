@@ -1,7 +1,7 @@
 import {bindings} from "./shortcuts";
 import {
   DEFAULT_INTEGRATIONS,
-  SHDWNCRAFT_MS_CLIENT_ID,
+  checked,
   environmentFor,
   type Slot,
 } from "./integrations";
@@ -143,6 +143,7 @@ let win: BrowserWindow,
   archiveImportInProgress = false,
   playing = false,
   playingPackId = "",
+  playingStartedAt = 0,
   cancelled = false,
   isQuitting = false,
   activeChild: ChildProcess | null = null;
@@ -237,6 +238,29 @@ function resetCatalogGate() {
   gate.release?.(false);
 }
 
+async function chooseCatalogFile(child: ChildProcess, request: any) {
+  let path = "";
+  try {
+    if (child !== activeChild || cancelled || !Number.isSafeInteger(request.project) ||
+        !Number.isSafeInteger(request.fileId)) return;
+    const name = basename(String(request.manualFile)).slice(0,160);
+    const answer = await dialog.showMessageBox(win, {
+      title:"Скачать вручную", message:name,
+      detail:"Автор ограничил автоматическую загрузку. Скачайте указанный файл с CurseForge и выберите его на компьютере. Лаунчер проверит файл и продолжит установку.",
+      buttons:["Открыть CurseForge","Выбрать файл","Отмена"],cancelId:2,
+    });
+    if (answer.response===2 || child!==activeChild || cancelled) return;
+    if (!answer.response) await shell.openExternal(
+      "https://www.curseforge.com/projects/"+request.project+"/files/"+request.fileId);
+    const result = await dialog.showOpenDialog(win,{title:"Выберите "+name,
+      properties:["openFile"],filters:[{name:"Файл сборки",extensions:["jar","zip"]}]});
+    if (!result.canceled && child===activeChild && !cancelled) path = result.filePaths[0] || "";
+  } catch { /* Завершаем ожидание при закрытии окна. */ }
+  finally {
+    if (child.stdin?.writable) child.stdin.write((path ? JSON.stringify(path) : "cancel")+"\n");
+  }
+}
+
 async function catalogCheckpoint(child: ChildProcess, current: number, total: number, final: boolean) {
   const gate = catalogGate;
   if (!gate || cancelled || activeChild !== child) {
@@ -278,18 +302,23 @@ let trayGlowColor = "";
 let trayProgress: ProgressPayload | undefined;
 
 function configured(key: Slot) {
-  return !!(process.env[key] || DEFAULT_INTEGRATIONS[key]);
+  return !!resolveSlot(key);
 }
 
 function resolveSlot(key: Slot) {
-  if (key === "SHD_MSA_ID") {
-    return (
-      process.env.SHDWNCRAFT_MS_CLIENT_ID?.trim() ||
-      process.env.SHD_MSA_ID?.trim() ||
-      SHDWNCRAFT_MS_CLIENT_ID
-    );
+  const alias = key === "SHD_MSA_ID" ? "MS_CLIENT_ID" :
+    key === "SHD_DISCORD_ID" ? "DISCORD_CLIENT_ID" : key;
+  let local: unknown;
+  try {
+    const config = JSON.parse(fs.readFileSync(join(userData, "config.json"), "utf8"));
+    local = config?.[alias] || config?.[key];
+  } catch { /* Необязательные локальные настройки. */ }
+  for (const value of [local, process.env[alias], process.env[key],
+    key === "SHD_MSA_ID" ? process.env.SHDWNCRAFT_MS_CLIENT_ID : undefined,
+    DEFAULT_INTEGRATIONS[key]]) {
+    if (typeof value !== "string" || !value.trim()) continue;
+    try { return checked(key,value); } catch { /* Пропускаем неправильное значение. */ }
   }
-  return process.env[key] || DEFAULT_INTEGRATIONS[key];
 }
 
 function ensure(
@@ -466,9 +495,9 @@ function syncDiscordPresence(playingPack?: Pack) {
   }
   const enabled = db ? db.discordRpc !== false : false;
   discord.setConfig(enabled, cid);
-  if (!enabled || !cid) return;
   if (playingPack) {
-    discord.setPlaying(playingPack.name, playingPack.mc, playingPack.loader);
+    discord.setPlaying(playingPack.name, playingPack.mc, playingPack.loader,
+      playingPack.cover, playingStartedAt || undefined);
   } else {
     discord.setMenu();
   }
@@ -737,9 +766,9 @@ function snapshot() {
       return {...p, recommended:memory(modCount, mb, p.loader), modFiles,
         modCount, autoIconUrl:packAutoIconUrl(p.id)};
     }),
+    catalogInstalled: db.packs.filter(p=>p.id===db.current).flatMap(p=>[...installedCatalogProjects(p)]),
     playing,
     playingPackId,
-    cf: configured("SHD_CF_KEY"),
     ms: configured("SHD_MSA_ID"),
     ely: configured("SHD_ELY_ID"),
     discordConfigured: configured("SHD_DISCORD_ID"),
@@ -1019,6 +1048,10 @@ function worker(
       try {
         if (!line.startsWith("{")) return;
         const r = JSON.parse(line);
+        if (interactive && r.manualFile) {
+          void chooseCatalogFile(child,r);
+          return;
+        }
         if (interactive && r.catalogCheckpoint === true) {
           void catalogCheckpoint(child, r.current, r.total, r.final === true);
           return;
@@ -1053,9 +1086,18 @@ function worker(
           const packObj = params.pack as Pack | undefined;
           const packId = packObj?.id;
           playingPackId = packId || "";
+          const started = new Date();
+          playingStartedAt = Math.floor(started.getTime() / 1000);
+          const player = cmd === "play" ? db.users.find(user => user.id === uid) : undefined;
+          if (player) {
+            player.lastPlayedAt = started.toISOString();
+            try { save(); } catch { pushConsole("Не удалось сохранить время последней игры"); }
+          }
           if (cmd === "play" && packObj) syncDiscordPresence(packObj);
           if (!win.isDestroyed()) {
-            win.webContents.send("playing-state", { playing: true, packId });
+            win.webContents.send("playing-state", {
+              playing: true, packId, userId: player?.id, lastPlayedAt: player?.lastPlayedAt,
+            });
           }
           progress({
             text: "Игра запущена",
@@ -1082,6 +1124,7 @@ function worker(
       if (cmd === "play") {
         playing = false;
         playingPackId = "";
+        playingStartedAt = 0;
       }
       if (activeChild === child) activeChild = null;
       if (wasPlaying && !win.isDestroyed()) {
@@ -1782,11 +1825,11 @@ function catalogKey(item: CatalogRef, target?: Pack) {
   return JSON.stringify([item.source, item.type, item.key, target?.mc, target?.loader]);
 }
 
-function installedCatalogProjects(target: Pack) {
+function installedCatalogProjects(target: Pack, versions?:Map<string,string>) {
   const installed = new Set<string>();
   const manifest = join(folder(target), ".shdwn.json");
   if (!fs.existsSync(manifest)) return installed;
-  let records: Record<string, {mr?: string; cf?: number}>;
+  let records: Record<string, {mr?: string; cf?: number;version?: string;file?: number}>;
   try {
     records = JSON.parse(fs.readFileSync(manifest, "utf8")) || {};
   } catch (error) {
@@ -1798,6 +1841,8 @@ function installedCatalogProjects(target: Pack) {
     const file = join(folder(target), path);
     if (!fs.existsSync(file) && !fs.existsSync(file + ".disabled")) continue;
     if (!ref || typeof ref !== "object") continue;
+    if (ref.mr && ref.version) versions?.set("mr:"+ref.mr,ref.version);
+    if (ref.cf && ref.file) versions?.set("cf:"+ref.cf,String(ref.file));
     if (ref.mr) installed.add("mr:" + ref.mr);
     if (ref.cf) installed.add("cf:" + ref.cf);
   }
@@ -2198,7 +2243,17 @@ async function execute(cmd: string, a: any): Promise<any> {
 
   if (cmd === "catalogCompatibility") {
     ensure(Array.isArray(a.items) && a.items.length <= 100, "Выберите до 100 проектов");
-    return checkCatalogCompatibility(pack(a.packId), a.items);
+    const target = pack(a.packId);
+    if (a.recommend) {
+      const installed = installedCatalogProjects(target);
+      const choices = await worker("projectDetails",{mode:"recommend",pack:target,items:a.items},"",true);
+      return a.items.map((item:CatalogRef,index:number)=>({
+        installed:installed.has(item.source+":"+item.key),
+        compatible:choices[index] === null ? null : !!choices[index],
+        choice:choices[index] || undefined
+      }));
+    }
+    return checkCatalogCompatibility(target, a.items);
   }
   if (cmd === "catalogChanges") {
     ensure(Array.isArray(a.ids) && a.ids.length <= 5 && /^\d+$/.test(a.key));
@@ -2209,14 +2264,16 @@ async function execute(cmd: string, a: any): Promise<any> {
       a.type === "modpack" ? undefined : a.packId ? pack(a.packId) : undefined;
     const request = { source: a.source, type: a.type, key: a.key, pack: p };
     const key = catalogKey(a, p);
-    const installed = p ? installedCatalogProjects(p).has(a.source + ":" + a.key) : false;
+    const versions = new Map<string,string>();
+    const installed = p ? installedCatalogProjects(p,versions).has(a.source + ":" + a.key) : false;
+    const installedVersion = versions.get(a.source + ":" + a.key);
     const cached = detailCache.get(key);
-    if (cached && Date.now() - cached.time < catalogCacheMs) return { ...cached.value, installed };
-    const value = await worker("projectDetails", request, "", launchInProgress || archiveImportInProgress || queueRunning);
+    if (cached && Date.now() - cached.time < catalogCacheMs) return { ...cached.value, installed, installedVersion };
+    const value = await worker("projectDetails", request, "", true);
     if (detailCache.size >= 40)
       detailCache.delete(detailCache.keys().next().value!);
     detailCache.set(key, { time: Date.now(), value });
-    return { ...value, installed };
+    return { ...value, installed, installedVersion };
   }
   if (cmd === "catalog:pause-download" || cmd === "catalog:resume-download") {
     const gate = catalogGate;
@@ -2260,6 +2317,7 @@ async function execute(cmd: string, a: any): Promise<any> {
         key,
         type: x.type,
         name: String(x.name).slice(0, 60),
+        versionId: x.versionId ? String(x.versionId) : undefined,
         batch: true,
         status: "pending",
       });
@@ -2294,6 +2352,9 @@ async function execute(cmd: string, a: any): Promise<any> {
         ["mod", "modpack", "resourcepack", "shader"].includes(a?.type),
     );
     const targetPack = a.type === "modpack" ? undefined : pack(a.packId);
+    if (downloadQueue.some(q=>q.packId===targetPack?.id && q.source===a.source &&
+        q.key===String(a.key) && ["pending","running"].includes(q.status)))
+      return "Уже в очереди";
     if (a.type === "mod") {
       ensure(
         targetPack && targetPack.loader !== "vanilla",
@@ -2700,6 +2761,14 @@ async function execute(cmd: string, a: any): Promise<any> {
     for (const key of versionFilterKeys) {
       if (typeof a[key] === "boolean") db[key] = a[key];
     }
+    if (a.accentMode !== undefined) {
+      ensure(["solid", "gradient", "skin"].includes(a.accentMode));
+      db.accentMode = a.accentMode;
+    }
+    if (a.accentEnd !== undefined) {
+      ensure(typeof a.accentEnd === "string" && /^#[a-f0-9]{6}$/i.test(a.accentEnd));
+      db.accentEnd = a.accentEnd;
+    }
     if (a.color !== undefined) {
       ensure(/^#[\da-f]{6}$/i.test(a.color));
       db.color = a.color;
@@ -2968,7 +3037,7 @@ async function execute(cmd: string, a: any): Promise<any> {
     ensure(db.packs.some((x) => x.id === a));
     db.current = a;
     save();
-    return;
+    return [...installedCatalogProjects(pack(a))];
   }
 
   if (cmd === "offline" || cmd === "auth") {
@@ -2979,6 +3048,8 @@ async function execute(cmd: string, a: any): Promise<any> {
       user = { kind: "Локальный", name, id: "local:" + name.toLowerCase() };
     } else {
       ensure(["Microsoft", "Ely.by"].includes(a));
+      if (a === "Microsoft")
+        ensure(configured("SHD_MSA_ID"), "В этой сборке лаунчера вход через Microsoft не настроен. Можно добавить локальный профиль.");
       const r = await worker("auth", { kind: a });
       user = { name: r.name, id: a + ":" + r.id, kind: a };
       secret = r.refresh;
@@ -3182,7 +3253,7 @@ async function execute(cmd: string, a: any): Promise<any> {
       path = r.filePaths[0];
     } else {
       ensure(
-        ["mr", "cf"].includes(a.source) &&
+        (["mr", "cf"].includes(a.source) || (cmd === "search" && a.source === "all")) &&
           ["mod", "modpack", "resourcepack", "shader"].includes(a.type),
       );
       if (a.type !== "modpack" && cmd !== "search")
@@ -3212,7 +3283,7 @@ async function execute(cmd: string, a: any): Promise<any> {
       pack: p,
       newId,
       path,
-    }, "", (launchInProgress || archiveImportInProgress || queueRunning) && (cmd === "search" || cmd === "projectInfo"));
+    }, "", cmd === "search" || ((launchInProgress || archiveImportInProgress || queueRunning) && cmd === "projectInfo"));
     if (cmd === "search" || cmd === "projectInfo" || typeof r === "string")
       return r;
     const item = validate({
@@ -3713,6 +3784,8 @@ async function execute(cmd: string, a: any): Promise<any> {
       let summary = "Успешный выход";
       const effRam = Math.min(p.ram || db.defaultRam || ram(p), ramLimit(mb));
       ensure(effRam < mb, "Недостаточно свободной памяти для запуска игры");
+      if (user.kind === "Microsoft")
+        ensure(configured("SHD_MSA_ID"), "В этой сборке лаунчера вход через Microsoft не настроен. Выберите другой профиль.");
       const effPack = {
         ...p,
         ram: effRam,
@@ -3762,6 +3835,7 @@ async function execute(cmd: string, a: any): Promise<any> {
             mc: p.mc,
             loader: p.loader,
             user: user.name,
+            userId: user.id,
             startedAt,
             durationSec,
             exitCode,
