@@ -7,6 +7,37 @@ import engine, catalog
 
 
 class Integrations(unittest.TestCase):
+    def test_cover_matches_modpack_only_and_prefers_full_image(self):
+        full = "https://media.forgecdn.net/attachments/1/2/art.png"
+        def api(path, params, cf=False, quick=False):
+            self.assertTrue(quick)
+            if cf:
+                self.assertEqual(params["classId"], 4471)
+                self.assertEqual(params["searchFilter"], "Sky-Test")
+                return [dict(id=123, name="Sky Test", summary="", downloadCount=5,
+                             screenshots=[dict(url=full, thumbnailUrl="small")])]
+            self.assertIn(["project_type:modpack"], json.loads(params["facets"]))
+            return {"hits":[dict(project_id="abc",title="Sky Test Plus",description="",
+                                 downloads=4,featured_gallery="wrong")]}
+        with patch.object(catalog, "api", side_effect=api):
+            self.assertEqual(catalog.find_pack_covers("Sky-Test (1)"), [full])
+
+    def test_cover_ambiguity_and_network_failure(self):
+        def search(d, quick):
+            return [dict(name="Test Pack", author=d["source"], gallery="cover")]
+        with patch.object(catalog,"search",side_effect=search):
+            self.assertEqual(catalog.find_pack_covers("Test Pack"), [])
+        with patch.object(catalog,"search",side_effect=catalog.Problem("offline")) as request:
+            self.assertEqual(catalog.find_pack_covers("1.16.5"), [])
+            request.assert_not_called()
+            self.assertEqual(catalog.find_pack_covers("Test Pack"), [])
+        def partial(d, quick):
+            if d["source"] == "cf":
+                raise catalog.Problem("offline")
+            return [dict(name="Test Pack", gallery="mr-art")]
+        with patch.object(catalog,"search",side_effect=partial):
+            self.assertEqual(catalog.find_pack_covers("TEST PACK"), ["mr-art"])
+
     def test_archive_and_folder_infer_forge_from_jar(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
@@ -293,6 +324,59 @@ versionRange = "[1.19.2,1.20)"
             self.assertFalse(old.exists())
             self.assertEqual((mods / "new.jar.disabled").read_bytes(), b"new")
             self.assertEqual(catalog.records(folder), {"mods/new.jar": file["ref"]})
+
+    def test_background_status_checks(self):
+        pack = dict(mc="1.20.1", loader="fabric")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "mods").mkdir()
+            (folder / "mods/current.jar").write_bytes(b"current")
+            sha = hashlib.sha1(b"current").hexdigest()
+            version = dict(project_id="project", id="release1", loaders=["fabric"],
+                           game_versions=["1.20.1"], date_published="2025", version_type="release")
+            for candidate, expected in [(version,"current"),
+                                        (dict(version, id="beta", date_published="2026", version_type="beta"),"failed"),
+                                        (dict(version, loaders=["forge"]),"failed")]:
+                with patch.object(catalog, "_modrinth_hashes", side_effect=[{sha:version},{sha:candidate}]):
+                    result = catalog.check_updates(folder, pack, report=True, automatic=True)
+                self.assertEqual(result["statuses"]["current.jar"], expected)
+                self.assertFalse(result["updates"])
+            with patch.object(catalog, "_modrinth_hashes", side_effect=catalog.Problem("offline")):
+                result = catalog.check_updates(folder, pack, report=True, automatic=True)
+            self.assertEqual(result["statuses"]["current.jar"], "failed")
+            self.assertFalse((folder / ".shdwn.json").exists())
+
+    def test_transferred_mods(self):
+        pack = dict(mc="1.20.1", loader="fabric", id="p")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            mods = folder / "mods"
+            mods.mkdir()
+            older = mods / "renamed.jar.disabled"
+            older.write_bytes(b"original")
+            (mods / "unknown.jar").write_bytes(b"unmatched")
+            digest = hashlib.sha1(older.read_bytes()).hexdigest()
+            current = {digest: dict(project_id="abc", id="v1", date_published="2024")}
+            latest = {digest: dict(project_id="abc", id="v2", date_published="2025",
+                                   version_type="release", version_number="2", loaders=["fabric"],
+                                   game_versions=["1.20.1"], files=[dict(primary=True, filename="new.jar")])}
+            with patch.object(catalog, "_modrinth_hashes", side_effect=[current, latest]):
+                result = catalog.check_updates(folder, pack, report=True)
+            self.assertEqual((result["checked"], result["total"]), (1, 2))
+            self.assertTrue(result["updates"][0]["disabled"])
+            self.assertEqual(result["statuses"], {"renamed.jar.disabled":"update", "unknown.jar":"unknown"})
+            self.assertEqual(catalog.records(folder)["mods/renamed.jar"]["mr"], "abc")
+            older.write_bytes(b"replaced")
+            with self.assertRaises(catalog.Problem):
+                catalog.update_mods(folder, folder, pack, result["updates"])
+            self.assertEqual(older.read_bytes(), b"replaced")
+
+    def test_transferred_curseforge_requires_matching_hash(self):
+        pack = dict(mc="1.20.1", loader="forge")
+        with patch.object(catalog, "_read_jar_meta", return_value={"modName":"Shared"}), patch.object(
+            catalog, "api", side_effect=[[{"id":12}, {"id":13}], [{"id":4, "hashes":{"sha1":"wrong"}}], [{"id":5, "hashes":{"sha1":"correct"}}]]):
+            ref = catalog._curseforge_match(None, "correct", pack)
+            self.assertEqual(ref["cf"], 13)
 
     def test_mod_updates_and_rollback(self):
         v2 = {

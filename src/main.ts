@@ -1,3 +1,4 @@
+import { enableGameSkins, gameSkinsEnabled, putGameSkin } from "./game-skins";
 import {bindings} from "./shortcuts";
 import {
   DEFAULT_INTEGRATIONS,
@@ -74,6 +75,8 @@ import {
   describeSharedFolders,
   detectExternalLaunchers,
   importExternalInstance,
+  readInstanceIcon,
+  readInstanceCover,
 } from "./launchers";
 
 const execFileAsync = promisify(execFile);
@@ -361,6 +364,16 @@ function save() {
   atomic(data, JSON.stringify({ ...db, vaultVersion: 1 }, null, 2));
 }
 
+function applyWindowScale() {
+  if (!win || win.isDestroyed()) return;
+  const [width,height] = win.getContentSize();
+  if (!width || !height) return;
+  const auto = Math.max(1, Math.floor(Math.min(width / 1500, height / 850) * 10) / 10);
+  const factor = Math.min(db.uiScale ? db.uiScale / 100 : auto, Math.max(1,width / 960), Math.max(1,height / 620));
+  if (Math.abs(win.webContents.getZoomFactor() - factor) > 0.001)
+    win.webContents.setZoomFactor(factor);
+}
+
 function pack(id?: string) {
   const p = db.packs.find((x) => x.id === (id || db.current));
   ensure(p, "Сначала выберите сборку");
@@ -605,6 +618,32 @@ function packAutoIconUrl(packId: string): string {
   return "";
 }
 
+type ModReport = {statuses: Record<string, string>; failed: number};
+const modReports = new Map<string, {sig: string; expires: number; report: ModReport}>();
+const modChecks = new Map<string, Promise<ModReport>>();
+
+async function checkPackMods(p: Pack, automatic: boolean) {
+  const sig = modsDirSignature(p);
+  const cached = modReports.get(p.id);
+  if (automatic && cached?.sig === sig && cached.expires > Date.now()) return cached.report;
+  const key = p.id + ":" + sig;
+  if (automatic && modChecks.has(key)) return modChecks.get(key);
+  const check = worker("checkUpdates", {pack:p, automatic}, "", automatic || playing);
+  modChecks.set(key, check);
+  try {
+    const report: ModReport = await check;
+    if (modsDirSignature(p) !== sig) throw Error("Список модов изменился. Повторите проверку.");
+    if (modChecks.get(key) === check) {
+      if (modReports.size >= 48) modReports.delete(modReports.keys().next().value!);
+      modReports.set(p.id, {sig, report, expires:Date.now() + (report.failed ? 5 : 180) * 60_000});
+    }
+    if (!automatic) modMetaCache.delete(p.id);
+    return report;
+  } finally {
+    if (modChecks.get(key) === check) modChecks.delete(key);
+  }
+}
+
 function modsDirSignature(p: Pack): string {
   const dir = join(folder(p), "mods");
   if (!fs.existsSync(dir)) return `${p.loader}|${p.mc}|empty`;
@@ -693,6 +732,7 @@ async function refreshUserSkin(user: User, force = false): Promise<boolean> {
   const key = skinCacheKey(user);
   const fullPath = join(skinsDir, `${key}.png`);
   const headPath = join(skinsDir, `${key}-head.png`);
+  if (user.skinName && user.kind !== "Microsoft" && fs.existsSync(fullPath)) return false;
   if (!force && fs.existsSync(headPath)) {
     try {
       const ageMs = Date.now() - fs.statSync(headPath).mtimeMs;
@@ -702,6 +742,7 @@ async function refreshUserSkin(user: User, force = false): Promise<boolean> {
     }
   }
   const png = await fetchSkinPng(user);
+  if (user.skinName && user.kind !== "Microsoft" && fs.existsSync(fullPath)) return false;
   if (!png) {
     if (force) {
       let removed = false;
@@ -1083,6 +1124,8 @@ function worker(
         if (r.rotate && uid) seal(uid, r.rotate);
         if (r.playing) {
           playing = true;
+          // Запущенная игра живёт до выхода из Minecraft. Отмена относится только к загрузке.
+          if (activeChild === child) activeChild = null;
           const packObj = params.pack as Pack | undefined;
           const packId = packObj?.id;
           playingPackId = packId || "";
@@ -1140,7 +1183,7 @@ function worker(
           win.focus();
         }
       }
-      if (!background && cancelled) {
+      if (!background && cancelled && !wasPlaying) {
         reject(Error("Операция отменена пользователем"));
         return;
       }
@@ -1176,23 +1219,24 @@ async function versions() {
       isMinecraftVersionId(row?.id) && isMinecraftVersionType(row?.type)
         ? [{ id: row.id, type: row.type }] : []) : [];
 
+  let fresh = false;
   try {
-    const r = await fetch(
-      "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
-      { signal: AbortSignal.timeout(12000) },
-    );
-    ensure(r.ok);
-    manifest = readManifestVersions((await r.json()).versions);
-    ensure(manifest.length);
-    atomic(file, JSON.stringify(manifest));
-  } catch {
-    if (!manifest.length) {
-      try {
-        manifest = readManifestVersions(JSON.parse(fs.readFileSync(file, "utf8")));
-      } catch {
-        // Даже без кеша можно показать локальные версии.
-      }
-    }
+    const age = Date.now() - fs.statSync(file).mtimeMs;
+    manifest = readManifestVersions(JSON.parse(fs.readFileSync(file, "utf8")));
+    fresh = manifest.length > 0 && age >= 0 && age < 10 * 60_000;
+  } catch { /* Первый запуск или повреждённый кеш. */ }
+  if (!fresh) {
+    try {
+      const r = await fetch(
+        "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+        { signal: AbortSignal.timeout(12000) },
+      );
+      ensure(r.ok);
+      const rows = readManifestVersions((await r.json()).versions);
+      ensure(rows.length);
+      manifest = rows;
+      atomic(file, JSON.stringify(rows));
+    } catch { /* При сбое сети показываем кеш и локальные версии. */ }
   }
 
   const available = new Map<string, MinecraftVersion>(manifest.map(({ id, type }) =>
@@ -1263,6 +1307,32 @@ function newDir(name: string) {
     ...db.packs.map((x) => x.dir || x.id),
   ]);
 }
+const decodeArt = (max: number) => (bytes: Buffer) => {
+  const image = nativeImage.createFromBuffer(bytes);
+  if (image.isEmpty()) return;
+  const {width, height} = image.getSize();
+  const scale = Math.min(1, max / Math.max(width, height));
+  return scale === 1 ? image.toPNG() : image.resize({
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  }).toPNG();
+};
+
+async function importCover(item: Pack, source: string, name: string) {
+  if (item.cover) return;
+  try {
+    const cover = await readInstanceCover(source, decodeArt(1920), () => {
+      if (source !== folder(item)) progress({ text: "Ищем обложку сборки…", percent: 97, stage: "external-import" });
+      return worker("findPackCovers", { name }, "", true);
+    });
+    if (!cover?.length) return;
+    const filename = "cover-" + item.id + ".png";
+    fs.mkdirSync(covers, {recursive:true});
+    writeFileAtomic(join(covers, filename), cover);
+    item.cover = filename;
+  } catch { /* Отсутствие сети или обложки не мешает импорту. */ }
+}
+
 function registerImported(item: Pack, applyPlayerDefaults = true) {
   const source = folder(item);
   item.dir = newDir(item.name);
@@ -1442,7 +1512,7 @@ async function processQueue() {
       next.isPaused = false;
       next.pauseCurrent = 0;
       next.pauseTotal = 1;
-      if (next.canPause) catalogGate = {item:next};
+      catalogGate = {item:next};
       progress({text: "Подготовка · " + next.name, stage:"catalog"});
       emitQueue();
       try {
@@ -1453,7 +1523,7 @@ async function processQueue() {
         }
         const newId = randomUUID();
         const r = await worker("install", {
-          catalogGate: next.canPause,
+          catalogGate: true,
           source: next.source,
           versionId: next.versionId,
           batch: next.batch,
@@ -2054,13 +2124,28 @@ async function execute(cmd: string, a: any): Promise<any> {
         ram: 0, java: "", icon: "auto",
       });
       ({ skippedFiles } = await importExternalInstance(srcDir, destDir, copyOptions, report));
-      report({ text: "Завершаем перенос…", percent: 96 });
+      report({ text: "Переносим иконку и обложку…", percent: 96 });
+      const [png] = await Promise.all([
+        readInstanceIcon(srcDir, decodeArt(512)).catch(() => undefined),
+        importCover(item, srcDir, String(a.name || item.name)),
+      ]);
+      if (png?.length) {
+        const name = "icon-" + newId + ".png";
+        try {
+          writeFileAtomic(join(iconsDir, name), png);
+          item.icon = "file:" + name;
+        } catch { /* При недоступном кеше используется «Авто». */ }
+      }
       registerImported(item, false);
       db.current = newId;
       save();
       report({ text: "Готово", percent: 100 });
     } catch (err) {
       db.current = previous;
+      if (item?.cover === "cover-" + newId + ".png")
+        await fs.promises.rm(join(covers, item.cover), {force:true}).catch(() => {});
+      if (item?.icon === "file:icon-" + newId + ".png")
+        await fs.promises.rm(join(iconsDir, item.icon.slice(5)), {force:true}).catch(() => {});
       db.packs = db.packs.filter(pack => pack.id !== newId);
       for (const dir of new Set([destDir, item ? folder(item) : destDir])) {
         await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -2078,7 +2163,7 @@ async function execute(cmd: string, a: any): Promise<any> {
     const exes = findJavaExecutablesForGpu();
     ensure(
       exes.length > 0,
-      "Файлы Java ещё не найдены. Запустите любую сборку один раз или укажите Java вручную.",
+      "Сначала запустите любую сборку, чтобы лаунчер нашёл Java. Затем закройте игру и нажмите кнопку ещё раз.",
     );
     const regPath = "HKCU\\Software\\Microsoft\\DirectX\\UserGpuPreferences";
     for (const exe of exes) {
@@ -2098,7 +2183,7 @@ async function execute(cmd: string, a: any): Promise<any> {
         { windowsHide: true, shell: false, timeout: 10000 },
       );
     }
-    return `Мощная видеокарта включена (файлов Java: ${exes.length})`;
+    return `Приоритет мощной видеокарты сохранён в Windows. Если Minecraft уже открыт, перезапустите игру.`;
   }
 
   if (cmd === "createShortcut") {
@@ -2218,6 +2303,62 @@ async function execute(cmd: string, a: any): Promise<any> {
     return "Скин удалён из гардероба";
   }
 
+  if (cmd === "gameSkin") {
+    const user = db.users.find(u => u.id === db.active);
+    ensure(user, "Сначала выберите профиль.");
+    const own = join(skinsDir, skinCacheKey(user) + ".png");
+    if (a?.mode === "share") {
+      ensure(fs.existsSync(own), "Сначала наденьте скин из гардероба.");
+      const result = await dialog.showSaveDialog(win, {
+        defaultPath: localName(user.name) + ".png", filters:[{name:"Скин PNG", extensions:["png"]}],
+      });
+      if (!result.filePath) return;
+      writeFileAtomic(result.filePath, fs.readFileSync(own));
+      return "Отправьте PNG другу и укажите ваш игровой ник.";
+    }
+    const target = pack(a?.packId);
+    ensure(target.loader !== "vanilla", "Выберите сборку Fabric, Forge, NeoForge или Quilt.");
+    ensure(!playing, "Закройте Minecraft перед изменением скинов.");
+    const base = folder(target);
+    const mode = a?.mode;
+    ensure(["enable","friend","ely"].includes(mode));
+    const nick = mode === "enable" ? "" : localName(String(a.nick || ""));
+    let image: Buffer | undefined;
+    if (mode === "friend") {
+      const result = await dialog.showOpenDialog(win, {properties:["openFile"], filters:[{name:"Скин PNG", extensions:["png"]}]});
+      if (!result.filePaths[0]) return;
+      const file = result.filePaths[0];
+      const st = fs.lstatSync(file);
+      ensure(st.isFile() && st.size <= 1024*1024, "Выберите PNG до 1 МБ.");
+      image = fs.readFileSync(file);
+    } else if (mode === "ely") {
+      image = await fetchSkinPng({kind:"Ely.by",name:nick,id:"ely:"+nick}) || undefined;
+      ensure(image, "Не удалось получить публичный скин Ely.by по этому нику.");
+    }
+    if (image) {
+      ensure(isValidPngBuffer(image), "Выберите PNG со скином.");
+      const size = nativeImage.createFromBuffer(image).getSize();
+      ensure(size.width === 64 && [32,64].includes(size.height), "Нужен скин 64×64 или 64×32.");
+    }
+    const mods = files(target, "mods");
+    const loader = mods.find(name => /^customskinloader(?:[_. -]|$)/i.test(name));
+    ensure(!loader?.endsWith(".disabled"), "Включите CustomSkinLoader в списке модов.");
+    if (!loader) {
+      if (!await confirm("Установить CustomSkinLoader?", "В сборку «"+target.name+"» будет добавлен мод с Modrinth. Он проверяет скины игроков по никам через внешние сервисы.")) return;
+      await worker("install", {pack:target, source:"mr", key:"idMHQ4n2", type:"mod"});
+      modMetaCache.delete(target.id);
+    }
+    enableGameSkins(base);
+    if (image) {
+      putGameSkin(base, nick, image);
+      return "Скин для "+nick+" добавлен в «"+target.name+"». Запустите игру заново.";
+    }
+    const player = db.users.find(u => u.id === target.accountId) || user;
+    const file = join(skinsDir, skinCacheKey(player) + ".png");
+    if (player.kind !== "Microsoft" && fs.existsSync(file)) putGameSkin(base, player.name, fs.readFileSync(file));
+    return "Скины включены в «"+target.name+"». Профиль для запуска — "+player.name+".";
+  }
+
   if (cmd === "wardrobeWear") {
     let skinName = "Свой скин";
     let pngBuf: Buffer | null = null;
@@ -2236,8 +2377,8 @@ async function execute(cmd: string, a: any): Promise<any> {
     const u = applySkinPngToActiveUser(pngBuf);
     u.skinName = skinName;
     save();
-    return u.kind === "Локальный"
-      ? `Скин применён к профилю ${u.name}`
+    return u.kind !== "Microsoft"
+      ? `Скин применён к профилю ${u.name}. Для игры включите «Скины в игре» в гардеробе.`
       : `Скин сохранён в профиле ${u.name} (для серверов также загрузите PNG в личный кабинет ${u.kind})`;
   }
 
@@ -2785,6 +2926,10 @@ async function execute(cmd: string, a: any): Promise<any> {
       ensure(theme,"Проверьте цвет фона профиля");
       db.profileTheme = theme;
     }
+    if ([0,100,110,125,150,175,200].includes(a.uiScale)) {
+      db.uiScale = a.uiScale;
+      applyWindowScale();
+    }
     if (a.motion !== undefined) db.motion = !!a.motion;
     if (a.lowSpec !== undefined) db.lowSpec = !!a.lowSpec;
     if (typeof a.bgOpacity === "number" && Number.isFinite(a.bgOpacity)) {
@@ -3225,6 +3370,7 @@ async function execute(cmd: string, a: any): Promise<any> {
       java: "",
       icon: "auto",
     });
+    await importCover(item, folder(item), item.name);
     registerImported(item);
     db.current = newId;
     save();
@@ -3296,6 +3442,7 @@ async function execute(cmd: string, a: any): Promise<any> {
       java: "",
       icon: "auto",
     });
+    await importCover(item, folder(item), item.name);
     registerImported(item);
     db.current = newId;
     save();
@@ -3536,8 +3683,10 @@ async function execute(cmd: string, a: any): Promise<any> {
       return `Установлено модов оптимизации: ${ok}`;
     }
     case "checkUpdates":
-      return worker("checkUpdates", { pack: p });
+      ensure(!a?.packId || a.packId === p.id, "Выберите сборку заново.");
+      return checkPackMods(p, a?.automatic === true);
     case "updateMods": {
+      ensure(!playing, "Закройте Minecraft перед обновлением модов.");
       const list = Array.isArray(a) ? a : [];
       ensure(list.length > 0, "Выберите моды для обновления");
       if (
@@ -3547,6 +3696,7 @@ async function execute(cmd: string, a: any): Promise<any> {
         ))
       )
         return;
+      progress({text:"Сохраняем резервную копию…",stage:"mod-update"});
       backup(p, "Перед обновлением модов");
       return worker("updateMods", { pack: p, items: list });
     }
@@ -3791,6 +3941,12 @@ async function execute(cmd: string, a: any): Promise<any> {
         ram: effRam,
         java: p.java || db.defaultJava || "",
       };
+      if (user.kind !== "Microsoft" && p.loader !== "vanilla") {
+        try {
+          const file = join(skinsDir, skinCacheKey(user) + ".png");
+          if (fs.existsSync(file) && gameSkinsEnabled(base)) putGameSkin(base,user.name,fs.readFileSync(file));
+        } catch { pushConsole("Не удалось подготовить скин. Проверьте папку CustomSkinLoader."); }
+      }
       const detach = db.launchAction === "quit";
       try {
         const res = await worker(
@@ -3871,7 +4027,7 @@ else {
       .finally(() => {
         busy = false;
         launchInProgress = false;
-        trayProgress = undefined;
+        if (!queueRunning) trayProgress = undefined;
         refreshVisibleTray();
       });
   };
@@ -3891,7 +4047,7 @@ else {
   app.on("before-quit", () => {
     isQuitting = true;
     cancelled = true;
-    if (!playing) killActiveChild();
+    killActiveChild();
     discord.dispose();
     tray?.destroy();
     tray = null;
@@ -4081,6 +4237,8 @@ else {
           preload: join(__dirname, "preload.cjs"),
         },
       });
+      win.on("resize", applyWindowScale);
+      win.webContents.on("did-finish-load", applyWindowScale);
       win.once("ready-to-show", () => { if (!win.isDestroyed() && !isQuitting) win.show(); });
       win.setMenu(null);
       protectWindow(win);
@@ -4166,7 +4324,7 @@ else {
         } else if (actStr === "quit") {
           isQuitting = true;
           cancelled = true;
-          if (!playing) killActiveChild();
+          killActiveChild();
           app.quit();
         } else if (actStr === "cancel") {
           cancelled = true;
@@ -4217,7 +4375,7 @@ else {
           } finally {
             busy = false;
             launchInProgress = false;
-            trayProgress = undefined;
+            if (!queueRunning) trayProgress = undefined;
             refreshVisibleTray();
           }
         }
@@ -4245,13 +4403,17 @@ else {
           return { error: "Недопустимый источник" };
         }
         if (!isRendererCommand(cmd)) return { error: "Недопустимая команда" };
-        const navigationCommands = [
+        const navigationCommands = (cmd === "checkUpdates" && a?.automatic === true) || [
           "state", "select", "search", "featuredModpacks", "getCatalogProjectDetails", "catalogCompatibility", "files",
           "worlds", "inspectMods", "hasModRollback", "screenshots", "versions", "saveSettings",
           "theme", "storageInfo", "wardrobeList", "pickJava", "account",
         ].includes(cmd);
         const updaterCommand = ["updateStatus", "updateCheck", "updateDownload"].includes(cmd);
-        const allowDuringBusy = updaterCommand || cmd === "saveSettings" || ((launchInProgress || archiveImportInProgress) && navigationCommands) || [
+        const duringGame = playing && [
+          "enqueue", "enqueueBatch", "retryQueue", "catalog:pause-download", "catalog:resume-download",
+          "projectInfo", "catalogChanges", "toggleFavoriteProject", "openUrl", "checkUpdates"
+        ].includes(cmd);
+        const allowDuringBusy = duringGame || updaterCommand || cmd === "saveSettings" || ((launchInProgress || archiveImportInProgress) && navigationCommands) || [
           "defaultSteve",
           "removeQueueItem",
           "clearQueue",
@@ -4267,7 +4429,7 @@ else {
           "state",
           "defaultSteve",
           "inspectMods",
-          "enqueue",
+          "enqueue", "enqueueBatch", "catalogChanges", "projectInfo", "openUrl",
           "retryQueue",
           "clearQueue",
           "removeQueueItem",
@@ -4308,7 +4470,7 @@ else {
         } finally {
           busy = false;
           launchInProgress = false;
-          trayProgress = undefined;
+          if (!queueRunning) trayProgress = undefined;
           refreshVisibleTray();
           if (archiveImportInProgress) progress({ text: "" });
           archiveImportInProgress = false;

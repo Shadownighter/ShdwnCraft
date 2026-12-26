@@ -10,7 +10,7 @@ from archive_security import archive_target
 from urllib3.util.retry import Retry
 from urllib3.exceptions import ProtocolError
 
-LAUNCHER_VERSION = "1.1.0"
+LAUNCHER_VERSION = "1.2.0"
 
 def ms_client_id() -> str:
     return (
@@ -149,6 +149,8 @@ def install_progress_callbacks(stage, label):
 
     def set_status(text):
         nonlocal label, current, total, max_changed
+        if str(text).lower() == "install java runtime":
+            return
         next_label = _translate_status(text, label, stage)
         if next_label == label:
             return
@@ -685,6 +687,56 @@ def prepare_legacy_assets(base, folder, data):
     return targets[0] if targets else None
 
 
+def game_java_major(version, data):
+    if requires_legacy_java(version, data):
+        return 8
+    declared = (data.get("javaVersion") or {}).get("majorVersion")
+    if declared:
+        return int(declared)
+    if re.fullmatch(r"\d+\.\d+(?:\.\d+)?", version):
+        parts = tuple(map(int, version.split(".")))
+        for since, major in [((26, 1), 25), ((1, 20, 5), 21), ((1, 18), 17), ((1, 17), 16)]:
+            if parts >= since:
+                return major
+    return 8
+
+
+def mod_java_major(folder, loader, required):
+    import zipfile
+    if loader == "vanilla":
+        return required
+    for jar in (folder / "mods").glob("*.jar"):
+        if jar.is_symlink():
+            continue
+        try:
+            with zipfile.ZipFile(jar) as archive:
+                names = ("fabric.mod.json", "quilt.mod.json") if loader == "quilt" else (
+                    ("fabric.mod.json",) if loader == "fabric" else ("META-INF/neoforge.mods.toml", "META-INF/mods.toml"))
+                for name in names:
+                    if name not in archive.NameToInfo or archive.getinfo(name).file_size > 512 * 1024:
+                        continue
+                    raw = archive.read(name).decode("utf-8-sig")
+                    if name.endswith(".json"):
+                        data = json.loads(raw)
+                        if name == "quilt.mod.json":
+                            deps = data["quilt_loader"]["depends"]
+                            spec = next((d.get("versions") for d in deps if isinstance(d, dict)
+                                         and d.get("id") == "java" and not d.get("optional")), None)
+                        else:
+                            spec = data["depends"].get("java")
+                    else:
+                        import tomllib
+                        features = tomllib.loads(raw).get("features", {})
+                        spec = next((v["javaVersion"] for v in features.values()
+                                     if isinstance(v, dict) and "javaVersion" in v), None)
+                    match = re.fullmatch(r"(?:>=|\[)?\s*(\d+)(?:\.0)*(?:,\))?", str(spec).strip())
+                    if match and int(match[1]) in (8, 11, 16, 17, 21, 25, 27):
+                        required = max(required, int(match[1]))
+        except (KeyError, ValueError, AttributeError, TypeError, OSError, RuntimeError, zipfile.BadZipFile):
+            continue
+    return required
+
+
 def game(d):
     p = d["pack"]
     for key in list(os.environ):
@@ -741,18 +793,25 @@ def game(d):
             "Загрузка клиента не завершена. Повторите проверку.",
         )
         client_data = json.loads(client_json.read_text(encoding="utf8"))
-    java_info = client_data.get("javaVersion") or {}
-    required = 8 if requires_legacy_java(v, client_data) else int(java_info.get("majorVersion") or 8)
-    try:
-        if p["java"]:
-            java = Path(p["java"]).resolve()
-            need(java.is_file() and java.name.lower() in ("java.exe", "javaw.exe"),
-                 "Выберите java.exe или javaw.exe.")
-            version_info, vendor = probe_java(java)
-        else:
+    game_major = game_java_major(v, client_data)
+    required = mod_java_major(folder, loader, game_major)
+    java = None
+    if p.get("java"):
+        try:
+            selected = Path(p["java"]).resolve()
+            if selected.is_file() and selected.name.lower() in ("java.exe", "javaw.exe"):
+                version_info, vendor = probe_java(selected)
+                if version_info[0] >= required and (game_major != 8 or version_info[0] == required):
+                    java = selected
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            pass
+        if java is None:
+            progress(f"Выбранная Java не подходит. Подбираем Java {required}…", stage="java")
+    if java is None:
+        try:
             java, version_info, vendor = secure_java(required, base, progress)
-    except (ValueError, subprocess.TimeoutExpired) as error:
-        raise Problem(str(error)) from error
+        except (ValueError, subprocess.TimeoutExpired) as error:
+            raise Problem(str(error)) from error
     detected_java_major = version_info[0]
     need(detected_java_major >= required, f"Нужна Java {required} или новее.")
     security_flags = java_security_flags(java, version_info, vendor)
@@ -940,7 +999,14 @@ def main(d):
     if d["cmd"] == "loaderVersions":
         return loader_versions(d)
     if d["cmd"] in ["play", "repair"]:
-        return game(d)
+        # В этом однозадачном процессе game() всегда задаёт executablePath
+        # и проверяет Java самостоятельно, в том числе при восстановлении игры.
+        install_runtime = mc.install.install_jvm_runtime
+        try:
+            mc.install.install_jvm_runtime = lambda *args, **kwargs: None
+            return game(d)
+        finally:
+            mc.install.install_jvm_runtime = install_runtime
     from catalog import process
 
     return process(d)

@@ -213,6 +213,7 @@ export function renderSkins(): string {
         </div>
         <div class="stack" style="gap:6px">
           ${Button({ cmd: "saveToWardrobe", label: "Сохранить текущий", ico: "Save", variant: "primary" })}
+          ${Button({ cmd: "gameSkinDialog", label: "Скины в игре", ico: "Users" })}
           ${Button({ cmd: "addToWardrobeModal", label: "Добавить по нику", ico: "Plus" })}
         </div>
         <button class="skin-drop" type="button" data-cmd="wardrobeAddFileBtn">${icon("FolderOpen", 18)}Перетащите PNG или выберите файл</button>

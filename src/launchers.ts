@@ -39,6 +39,122 @@ function properties(path: string, key: string): string {
     .replace(/\\u([a-f0-9]{4})|\\([\\:= ])/gi, (_, code, char) => code ? String.fromCharCode(parseInt(code, 16)) : char);
 }
 
+const iconLimit = 5 * 1024 * 1024;
+const iconTypes = ["png", "jpg", "jpeg", "webp"];
+
+async function fetchInstanceArt(url: URL, limit: number) {
+  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(6000) });
+  if (!response.ok || !response.body || Number(response.headers.get("content-length")) > limit) {
+    await response.body?.cancel();
+    return;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > limit) {
+      await reader.cancel();
+      return;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
+// Внешняя сборка может содержать недоверенные пути и ссылки.
+type DecodeArt = (bytes: Buffer) => Buffer | undefined;
+export function readInstanceIcon(source: string, decode: DecodeArt) {
+  return readInstanceArt(source, decode, false);
+}
+
+export async function readInstanceCover(source: string, decode: DecodeArt, lookup?: () => Promise<string[]>) {
+  const original = await readInstanceArt(source, decode, true);
+  if (original || !lookup) return original;
+  for (const candidate of (await lookup()).slice(0, 2)) {
+    try {
+      const url = new URL(candidate);
+      if (url.protocol !== "https:" || url.username || url.password || url.port ||
+          !["cdn.modrinth.com", "media.forgecdn.net", "mediafilez.forgecdn.net",
+            "mediafiles.forgecdn.net", "edge.forgecdn.net"].includes(url.hostname)) continue;
+      const bytes = await fetchInstanceArt(url, 12 * 1024 * 1024);
+      const cover = bytes && decode(bytes);
+      if (cover?.length) return cover;
+    } catch { /* Попробуем другую галерею. */ }
+  }
+}
+
+async function readInstanceArt(source: string, decode: DecodeArt, cover: boolean) {
+  const limit = cover ? 12 * 1024 * 1024 : iconLimit;
+  const roots = [source];
+  const parent = dirname(source);
+  if (/^\.?minecraft$/i.test(basename(source)) &&
+      ["instance.cfg","mmc-pack.json","profile.json","instance.json","minecraftinstance.json"]
+        .some(name => fs.existsSync(join(parent,name)))) roots.push(parent);
+  const local = new Set<string>();
+  const remote = new Set<string>();
+  for (const root of roots) {
+    const cfg = join(root, "instance.cfg");
+    const key = cover ? "" : properties(cfg, "iconKey");
+    if (/^[\w .-]{1,100}$/.test(key) && !/^(default|grass)$/i.test(key)) {
+      for (const ext of iconTypes) {
+        local.add(join(root, key + "." + ext));
+        if (basename(dirname(root)).toLowerCase() === "instances") {
+          const icons = join(dirname(dirname(root)), "icons");
+          if (fs.lstatSync(icons, {throwIfNoEntry:false})?.isDirectory())
+            local.add(join(icons, key + "." + ext));
+        }
+      }
+    }
+    const fields: unknown[] = cover && fs.existsSync(cfg)
+      ? ["cover","coverPath","banner","background","backgroundImage"].map(k => properties(cfg,k)) : [];
+    for (const file of ["minecraftinstance.json","profile.json","instance.json","config.json"]) {
+      const meta = readJson(join(root,file));
+      if (!meta) continue;
+      if (cover) {
+        for (const target of [meta, meta.metadata, meta.installedModpack]) {
+          if (!target) continue;
+          for (const name of ["cover","banner","background","backgroundImage","coverImage"]) {
+            fields.push(target[name], target[name]?.url, target[name]?.path,
+              target[name+"Url"], target[name+"Path"], target[name+"_url"], target[name+"_path"]);
+          }
+        }
+      } else fields.push(meta.icon,meta.icon_path,meta.iconPath,meta.customImageUrl,
+        meta.icon_url,meta.iconUrl,meta.metadata?.icon,meta.installedModpack?.thumbnailUrl,
+        meta.installedModpack?.logo?.url,meta.thumbnailUrl,meta.logo?.url);
+    }
+    for (const field of fields) {
+        if (typeof field !== "string" || field.length > 2048) continue;
+        if (/^https:\/\/(?:media(?:filez)?|edge)\.forgecdn\.net\/(?:avatars|attachments)\//i.test(field) ||
+            /^https:\/\/cdn\.modrinth\.com\/data\//i.test(field)) remote.add(field);
+        else if (/^[^\\/:]+?\.(?:png|jpe?g|webp)$/i.test(field)) local.add(join(root,field));
+        else if (isAbsolute(field) && dirname(resolve(field)) === resolve(root) &&
+                 /\.(?:png|jpe?g|webp)$/i.test(field)) local.add(field);
+    }
+    for (const stem of cover ? ["cover",".cover","banner","background","wallpaper","pack-cover"] : ["icon",".icon","pack","instance","logo"])
+      for (const ext of iconTypes) local.add(join(root,stem+"."+ext));
+  }
+  for (const path of local) {
+    try {
+      const stat = fs.lstatSync(path, {throwIfNoEntry:false});
+      if (!stat?.isFile() || stat.size > limit) continue;
+      const png = decode(await fs.promises.readFile(path));
+      if (png?.length) return png;
+    } catch { /* Следующий вариант. */ }
+  }
+  for (const raw of [...remote].slice(0, 2)) {
+    try {
+      const url = new URL(raw);
+      if (url.origin + url.pathname !== raw.split(/[?#]/)[0]) continue;
+      const bytes = await fetchInstanceArt(url, limit);
+      const png = bytes && decode(bytes);
+      if (png?.length) return png;
+    } catch { /* Без сети остаётся автоподбор из модов. */ }
+  }
+}
+
 function configuredPath(base: string, value: string): string {
   const path = value.trim().replace(/^"(.*)"$/, "$1")
     .replace(/%([^%]+)%/g, (original, name) => process.env[name] || original);
@@ -151,6 +267,7 @@ function scanMmcRoot(
   } catch {
     return [];
   }
+  const sourceLabel = instanceLauncher(rootDir, launcherName);
   for (const e of entries) {
     if (!e.isDirectory() || e.isSymbolicLink() || e.name.startsWith("."))
       continue;
@@ -163,14 +280,20 @@ function scanMmcRoot(
       : fs.existsSync(join(instRoot, "minecraft"))
         ? join(instRoot, "minecraft")
         : instRoot;
+    if (gameDir === instRoot && basename(rootDir).toLowerCase() === "instances" &&
+        !["mods", "saves", "options.txt", "resourcepacks", "shaderpacks"].some(n => fs.existsSync(join(instRoot, n)))) {
+      const sibling = join(dirname(rootDir), e.name);
+      if (fs.existsSync(join(sibling, "mmc-pack.json")) &&
+          ["minecraft", ".minecraft"].some(n => fs.existsSync(join(sibling, n)))) continue;
+    }
     const meta = parseMmcPack(mmc);
     const name = parseIniName(cfg, e.name);
     const modCount = countFiles(join(gameDir, "mods"), /\.jar(\.disabled)?$/i);
     const hasSaves = directories(join(gameDir, "saves"))
       .some(name => fs.existsSync(join(gameDir, "saves", name, "level.dat")));
     out.push({
-      id: `${launcherName}:${instRoot}`,
-      launcher: launcherName,
+      id: `${sourceLabel}:${instRoot}`,
+      launcher: sourceLabel,
       name,
       mc: meta.mc,
       loader: meta.loader,
@@ -348,6 +471,7 @@ export function detectExternalLaunchersFromPaths(paths: {
 export function scanExternal(
   root: string,
   launcher = "Из папки",
+  inspectChildren = true,
 ): ExternalInstance[] {
   if (!fs.existsSync(root) || basename(root).toLowerCase() === "versions") return [];
   const result = new Map<string, ExternalInstance>();
@@ -355,6 +479,17 @@ export function scanExternal(
     if (!result.has(x.sourceDir)) result.set(x.sourceDir, x);
   }
   try {
+    if (launcher === "Из папки" && inspectChildren) {
+      launcher = /^(instances|profiles)$/i.test(basename(root))
+        ? instanceLauncher(root, launcher)
+        : identifyRoot(root)?.label || instanceLauncher(dirname(root), launcher);
+      for (const sub of ["instances", ".minecraft/instances", "profiles"]) {
+        const nested = join(root, sub);
+        if (fs.lstatSync(nested, {throwIfNoEntry:false})?.isDirectory()) {
+          scanExternal(nested, launcher, false).forEach(add);
+        }
+      }
+    }
     scanMmcRoot(root, launcher).forEach(add);
     scanCurseForgeRoot(root).forEach(add);
     const dirs = [
@@ -366,14 +501,22 @@ export function scanExternal(
     ];
     for (const dir of dirs) {
       try {
+        // Папки самого лаунчера и общей установки не являются сборками.
+        if (fs.existsSync(join(dir, "instances")) || fs.existsSync(join(dir, ".minecraft", "instances")) ||
+            (launcher === "Modrinth App" && fs.existsSync(join(dir, "profiles"))) ||
+            (launcher === "CurseForge App" && basename(dir).toLowerCase() === "install" &&
+             fs.existsSync(join(dirname(dir), "Instances")))) continue;
+        const hasPack = fs.existsSync(join(dir, "mmc-pack.json"));
         const game = [".minecraft", "minecraft", ""]
           .map((x) => join(dir, x))
           .find((x) =>
-            ["mods", "saves", "options.txt", "versions", "profile.json", "instance.json", "mmc-pack.json", "minecraftinstance.json", "resourcepacks", "shaderpacks", "servers.dat", "config", "screenshots"].some((n) =>
+            (hasPack && x !== dir && fs.existsSync(x)) || ["mods", "saves", "options.txt", "versions", "profile.json", "instance.json", "mmc-pack.json", "minecraftinstance.json", "resourcepacks", "shaderpacks", "servers.dat", "config", "screenshots"].some((n) =>
               fs.existsSync(join(x, n)),
             ),
           );
         if (!game || result.has(game)) continue;
+        // Дочерние экземпляры уже обработаны scanMmcRoot, включая пустые копии.
+        if (hasPack && dir !== root) continue;
         const meta: any = {};
         for (const file of [
           "profile.json",
@@ -390,7 +533,7 @@ export function scanExternal(
         }
         const mmc = parseMmcPack(join(dir, "mmc-pack.json"));
         const isolated = /^(home|instances|profiles)$/i.test(basename(dirname(dir))) ||
-          /^(Prism Launcher|MultiMC|Modrinth App|CurseForge App)$/i.test(launcher) ||
+          /^(ElyPrismLauncher|Prism Launcher|MultiMC|Modrinth App|CurseForge App)$/i.test(launcher) ||
           fs.existsSync(join(dir, "mmc-pack.json"));
         const shared = !isolated && (
           basename(game).toLowerCase() === ".minecraft" ||
@@ -458,9 +601,10 @@ export function scanExternal(
 
 const launchers = [
   { label: "PineconeMC", names: /pinecone/i, paths: ["PineconeMC", ".pineconemc", "Pinecone"] },
-  { label: "Legacy Launcher / TL Legacy", names: /legacy[\s._-]*launcher|tl[\s._-]*legacy|tllauncher/i, paths: [".legacylauncher", "LegacyLauncher", ".tlauncher/legacy", ".minecraft/legacy", ".tlauncher/instances", "TL Legacy"] },
-  { label: "TLauncher", names: /tlauncher/i, paths: [".tlauncher", "TLauncher"] },
+  { label: "Legacy Launcher / TL Legacy", names: /legacy[\s._-]*launcher|tl[\s._-]*legacy|tllauncher/i, paths: [".legacylauncher", "LegacyLauncher", ".tlauncher/legacy", ".minecraft/legacy", "TL Legacy"] },
+  { label: "TLauncher", names: /(?<![a-z])tlauncher/i, paths: [".tlauncher", "TLauncher"] },
   { label: "Modrinth App", names: /modrinth|theseus/i, paths: ["ModrinthApp", "com.modrinth.theseus", "Modrinth App", "Modrinth"] },
+  { label: "ElyPrismLauncher", names: /ely[\s._-]*prism(?:[\s._-]*launcher)?/i, paths: ["ElyPrismLauncher", "Ely Prism Launcher", ".elyprismlauncher"] },
   { label: "Prism Launcher", names: /prism[\s._-]*launcher/i, paths: ["PrismLauncher", "Prism Launcher"] },
   { label: "MultiMC", names: /multimc/i, paths: ["MultiMC"] },
   { label: "CurseForge App", names: /curseforge/i, paths: ["curseforge/minecraft", "CurseForge", "Overwolf/CurseForge"] },
@@ -474,6 +618,33 @@ type Launcher = (typeof launchers)[number];
 type Shortcut = { target: string; cwd?: string; args?: string };
 const knownLauncher = (name: string) =>
   launchers.find(x => x.names.test(name.replace(/\.(?:exe|lnk)$/i, "")));
+
+const elyPrism = knownLauncher("ElyPrismLauncher")!;
+const prism = knownLauncher("PrismLauncher")!;
+const multi = knownLauncher("MultiMC")!;
+const tlauncher = knownLauncher("TLauncher")!;
+const legacy = knownLauncher("TL Legacy")!;
+
+function identifyRoot(root: string, hint?: Launcher) {
+  const named = knownLauncher(basename(root));
+  const has = (file: string) => fs.existsSync(join(root, file));
+  if (has("elyprismlauncher.cfg") || has("ElyPrismLauncher.exe")) return elyPrism;
+  if (has("multimc.cfg") && !has("prismlauncher.cfg")) return multi;
+  if (named === elyPrism || hint === elyPrism) return elyPrism;
+  if (has("prismlauncher.cfg")) return prism;
+  if (has("tlauncher-2.0.properties")) return tlauncher;
+  if (has("tlauncher.properties")) return legacy;
+  return hint || named;
+}
+
+function instanceLauncher(parent: string, fallback: string) {
+  const base = /^(instances|profiles)$/i.test(basename(parent)) ? dirname(parent) : parent;
+  const hint = /^\.?minecraft$/i.test(basename(base)) ? knownLauncher(basename(dirname(base))) : undefined;
+  const detected = identifyRoot(base, hint);
+  if (detected === elyPrism || detected === multi || detected === prism)
+    return detected === prism && fallback === elyPrism.label ? fallback : detected.label;
+  return fallback === "Из папки" && detected ? detected.label : fallback;
+}
 
 function localPath(value: string) {
   const path = value.trim().replace(/^"(.*)"$/, "$1")
@@ -527,8 +698,8 @@ function shortcutLocations(readShortcut: (file: string) => Shortcut) {
         try {
           const shortcut = readShortcut(file);
           const target = localPath(shortcut.target);
-          const launcher = knownLauncher(item.name) || knownLauncher(basename(dir)) ||
-            knownLauncher(basename(target)) || knownLauncher(basename(dirname(target)));
+          const candidates = [basename(target), item.name, basename(dirname(target)), basename(dir)].map(knownLauncher);
+          const launcher = candidates.includes(elyPrism) ? elyPrism : candidates.find(Boolean);
           if (!launcher) continue;
           const dataDir = /(?:--dir|--data-dir|--gameDir|--workDir)(?:=|\s+)(?:"([^"]+)"|(\S+))/i.exec(shortcut.args || "");
           locations.push({launcher, paths: [target && dirname(target), localPath(shortcut.cwd || ""), localPath(dataDir?.[1] || dataDir?.[2] || "")]});
@@ -550,16 +721,20 @@ export async function detectExternalLaunchers(readShortcut?: (file: string) => S
   function add(row: ExternalInstance) {
     const key = fs.realpathSync.native(row.sourceDir).toLowerCase();
     const previous = found.get(key);
-    if (!previous || (row.isSharedRoot && !previous.isSharedRoot) ||
+    if (!previous || (row.launcher === elyPrism.label && previous.launcher === prism.label) || (row.isSharedRoot && !previous.isSharedRoot) ||
         (row.isSharedRoot === previous.isSharedRoot && previous.launcher === "Обычный Minecraft")) {
       found.set(key, row);
     }
   }
-  function inspect(root: string, launcher: Launcher) {
+  function inspect(root: string, launcher: Launcher, nestedData = false) {
     if (!root || root === "." || !fs.existsSync(root)) return;
+    launcher = identifyRoot(root, launcher)!;
     const id = resolve(root).toLowerCase() + ":" + launcher.label;
     if (checked.has(id)) return;
     checked.add(id);
+    const data = join(root, ".minecraft");
+    if (!nestedData && (fs.existsSync(join(data, "instances")) || fs.existsSync(join(data, "elyprismlauncher.cfg"))))
+      inspect(data, launcher, true);
     const paths = ["instances", "profiles", "home", "minecraft/home", ".minecraft/home", "data/instances", "data/profiles", "game", "minecraft/instances", "minecraft/Instances", "minecraft", ".minecraft", ""];
     for (const sub of paths) {
       const dir = join(root, sub);
@@ -569,7 +744,7 @@ export async function detectExternalLaunchers(readShortcut?: (file: string) => S
         // Недоступный каталог не останавливает поиск.
       }
     }
-    for (const file of ["prismlauncher.cfg", "multimc.cfg", "tlauncher-2.0.properties", "tlauncher.properties"]) {
+    for (const file of ["elyprismlauncher.cfg", "prismlauncher.cfg", "multimc.cfg", "tlauncher-2.0.properties", "tlauncher.properties"]) {
       for (const key of file.endsWith(".properties") ? ["minecraft.gamedir"] : ["InstanceDir"]) {
         const value = properties(join(root, file), key);
         if (value) {
@@ -602,13 +777,19 @@ export async function detectExternalLaunchers(readShortcut?: (file: string) => S
     for (const launcher of launchers) for (const path of launcher.paths) inspect(join(base, path), launcher);
     for (const name of directories(base)) {
       const launcher = knownLauncher(name);
-      if (launcher) inspect(join(base, name), launcher);
+      if (!launcher) continue;
+      const root = join(base, name);
+      inspect(root, launcher);
+      for (const child of directories(root)) {
+        const nested = knownLauncher(child);
+        if (nested && nested.label !== "Обычный Minecraft") inspect(join(root, child), nested);
+      }
     }
     const custom = properties(join(base, "tlauncher-2.0.properties"), "minecraft.gamedir");
-    if (custom) inspect(configuredPath(base, custom), launchers[2]);
+    if (custom) inspect(configuredPath(base, custom), tlauncher);
     for (const [file, launcher] of [
-      ["tlauncher-2.0.properties", launchers[2]],
-      ["tlauncher.properties", launchers[1]],
+      ["tlauncher-2.0.properties", tlauncher],
+      ["tlauncher.properties", legacy],
     ] as const) {
       const game = join(base, ".minecraft");
       if (fs.existsSync(join(game, file))) {

@@ -38,13 +38,14 @@ export function analyzeCrash(
   const conflicts = extractModConflicts(text);
 
   if (
-    /UnsupportedClassVersionError|has been compiled by a more recent version of the Java Runtime|class file version \d+\.\d+/i.test(
+    /UnsupportedClassVersionError|has been compiled by a more recent version of the Java Runtime|only recognizes class file versions up to/i.test(
       text,
     )
   ) {
+    const major = Number(text.match(/class file version (\d+)\.\d+/i)?.[1]) - 44;
     return {
       title: "Версия Java не подходит",
-      explanation: `Выбранная Java не подходит для Minecraft ${pack.mc}.`,
+      explanation: major >= 8 && major <= 40 ? `Игра или один из модов требует Java ${major} или новее.` : `Выбранная Java не подходит для Minecraft ${pack.mc}.`,
       suggestions: [
         "Откройте настройки сборки и переключите Java в режим «Авто».",
         "Откройте меню «⋯» сборки и нажмите «Проверить и починить файлы», чтобы загрузилась нужная Java.",
@@ -140,7 +141,7 @@ export function analyzeCrash(
       explanation:
         "Игра не смогла открыть экран на текущей видеокарте или драйвере.",
       suggestions: [
-        "Нажмите «Использовать мощную видеокарту» в «Настройки → Производительность и Java».",
+        "Если у вас две видеокарты, нажмите «Дать приоритет мощной видеокарте» в «Настройки → Производительность и Java».",
         "Обновите драйвер видеокарты и попробуйте временно отключить шейдеры.",
       ],
       conflicts,

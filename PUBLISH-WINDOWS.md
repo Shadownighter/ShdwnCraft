@@ -1,82 +1,106 @@
-# Выпуск ShdwnCraft 1.1.0 из Windows CMD
+# Выпуск ShdwnCraft 1.2.0 из Windows CMD
 
-Выполняйте команды по одной в обычной командной строке Windows. При ошибке остановитесь. Команды рассчитаны на существующую рабочую копию и один выпуск. Создавать репозиторий заново не нужно.
+Команды выполняйте по одной в обычной командной строке Windows. При ошибке остановитесь. Команды отправки находятся только в разделе 4.
 
 ## 1. До отправки
 
-Закройте тестовую копию лаунчера, включая трей. Проверьте установщик на отдельном профиле Windows или в виртуальной машине. Проверьте обновление поверх 1.0.0, сохранность сборок, номер под «Клавиши», общий каталог, установку модов, смену цвета и статус Discord. Убедитесь, что вошли в GitHub с правом записи в Shadownighter/ShdwnCraft.
+Проверьте установку поверх 1.1.0 на тестовом профиле, запуск игры, импорт сборки, обновление модов и работу обеих витрин каталога. Сохраните копии важных миров. Для Microsoft нужен одобренный идентификатор приложения. Секрет CurseForge должен оставаться в Cloudflare.
+
+Откройте CMD в папке с package.json или перейдите туда первой командой.
 
 ```cmd
 cd /d D:\ShdwnCraft\ShdwnCraft
 git status -sb
 git remote get-url origin
-git fetch origin --tags
-git rev-list --left-right --count HEAD...origin/main
-git tag --list v1.1.0
-git check-ignore .env .env.local latest.yml ShdwnCraft-Setup-1.1.0.exe
+git fetch --no-tags origin main
+git log --oneline HEAD..origin/main
+git diff --name-only HEAD origin/main
+git ls-remote origin refs/tags/v1.2.0
+git tag --list v1.2.0
 ```
 
-Ожидаются ветка **main**, адрес **https://github.com/Shadownighter/ShdwnCraft.git**, счётчик **0 0**, пустой вывод проверки тега и четыре игнорируемых пути. Если появились чужие коммиты или тег уже занят, сначала разберите изменения. Не используйте принудительную отправку.
+Ожидается ветка main и репозиторий https://github.com/Shadownighter/ShdwnCraft.git. Обе проверки нового тега должны вернуть пустой результат. Если тег уже существует, не заменяйте его.
 
-## 2. Файлы выпуска
+На момент подготовки локальная ветка отставала на один коммит 46a5f97 с комментарием в .env.example. Локальный тег v1.1.0 указывает на cca7cd6, удалённый — на 46a5f97. Старый тег не трогайте. Если удалённые изменения всё ещё затрагивают только .env.example, выполните
 
-Если готовый установщик проверен и код не менялся, пропустите пересборку. При изменении исходников заново выполните следующие команды и проверьте новый установщик. В этой рабочей копии зависимости и runtime уже установлены.
+```cmd
+git merge --ff-only origin/main
+git status -sb
+```
+
+Если появились другие изменения, сначала сравните их со своей работой и повторите сборку после объединения. Не используйте reset --hard или принудительную отправку.
+
+## 2. Проверка файлов выпуска
+
+Установщик уже собран. Если код и конфигурация сборки не менялись, переходите к проверке хеша. Для повторной сборки нужны Node.js 22.12+, Python 3.11+, curl и NSIS 3. При отсутствии node_modules выполните `npm ci`, при отсутствии runtime — `python runtime.py`.
 
 ```cmd
 if not exist D:\ShdwnCraft\_tmp mkdir D:\ShdwnCraft\_tmp
 set "TEMP=D:\ShdwnCraft\_tmp"
 set "TMP=D:\ShdwnCraft\_tmp"
-npm test && npm run win
+npm test
+npm run win
 ```
 
-Проверьте файлы в корне проекта. В latest.yml должны быть версия 1.1.0 и имя нового EXE. Сравните результат certutil со строкой в SHA256SUMS.
+Команда win включает build и локальную упаковку с --publish never. Пересборка заменяет установщик и контрольные суммы. После неё обновите результаты в CHECKS.md.
 
 ```cmd
-type latest.yml
+certutil -hashfile ShdwnCraft-Setup-1.2.0.exe SHA256
 type SHA256SUMS
-certutil -hashfile ShdwnCraft-Setup-1.1.0.exe SHA256
+type latest.yml
+git check-ignore .env .env.local latest.yml ShdwnCraft-Setup-1.2.0.exe
 ```
 
-Все три файла берите из одного прохода сборки. После проверки и коммита не пересобирайте установщик без обновления контрольных сумм.
+Сравните SHA-256. В latest.yml должны быть версия 1.2.0 и имя нового установщика. Последняя команда должна вывести все четыре пути.
 
-## 3. Подготовьте коммит
+## 3. Подготовка коммита
 
 ```cmd
-git add -- .env.example CHANGELOG.md CHECKS.md DEV.md README.md RELEASE-1.1.0.md PUBLISH-WINDOWS.md SHA256SUMS
-git add -- package.json package-lock.json setup.nsi build-main.cjs core/catalog.py core/engine.py worker/curseforge.mjs
-git add -- src/catalog-compatibility.ts src/discord.ts src/integrations.ts src/main.ts src/preload.ts src/settings.ts src/style.css src/ui.ts
-git add -- src/ui/accent.ts src/ui/catalog-sources.ts src/ui/last-game.ts src/ui/palette.ts src/ui/store.ts src/ui/pages/catalog.ts src/ui/pages/home.ts src/ui/pages/settings.ts
-git add -- tests/accent.test.ts tests/catalog-sources.test.ts tests/integrations.test.ts tests/last-game.test.ts tests/providers.py
+git add -- README.md CHANGELOG.md RELEASE-1.2.0.md CHECKS.md DEV.md PUBLISH-WINDOWS.md SHA256SUMS
+git add -- package.json package-lock.json setup.nsi core/catalog.py core/engine.py core/java_runtime.py
+git add -- src/diagnostics.ts src/game-skins.ts src/ipc-commands.ts src/launchers.ts src/main.ts src/settings.ts src/style.css src/ui.ts
+git add -- src/ui/pages/home.ts src/ui/pages/packs.ts src/ui/pages/settings.ts src/ui/pages/skins.ts
+git add -- tests/check.py tests/launchers.test.ts tests/providers.py tests/settings.test.ts tests/skins.test.ts
 git diff --cached --check
 git diff --cached --name-status
-git diff --cached --stat
-git status --short
+git status -sb
 ```
 
-Проверьте список. Допустим пустой шаблон .env.example с публичным ID Discord. Не добавляйте .env, токены, ключи, профили, runtime, EXE и latest.yml. Файл SHA256SUMS уже отслеживается в этом репозитории. При ошибке добавления снимите файл с индекса командой `git restore --staged -- "путь"`. Рабочая копия останется на диске.
-
-## 4. Зафиксируйте и отправьте
+Проверьте список. В нём должны быть src/game-skins.ts и RELEASE-1.2.0.md. Не добавляйте .env, данные профилей, ключи, установщик, latest.yml или папки сборки. SHA256SUMS уже отслеживается в этом репозитории.
 
 ```cmd
-git commit -m "ShdwnCraft 1.1.0 — общий каталог и установка модов из двух источников"
+git commit -m "ShdwnCraft 1.2.0 — перенос сборок и обновление модов"
 git status -sb
-git log -1 --oneline
 ```
 
-Ожидается только main впереди origin/main на один коммит. Следующие команды отправят исходники и тег на GitHub. При первом push может потребоваться вход через браузер.
+## 4. Отправка на GitHub
+
+Сначала отправьте ветку. Только после успешной отправки создайте и отправьте один новый тег.
 
 ```cmd
 git push origin main
-git tag -a v1.1.0 -m "ShdwnCraft 1.1.0"
-git push origin refs/tags/v1.1.0
+git tag -a v1.2.0 -m "ShdwnCraft 1.2.0"
+git push origin refs/tags/v1.2.0
 ```
 
-## 5. Подготовьте черновик на GitHub
+## 5. Черновик релиза
 
-1. Откройте [новый релиз](https://github.com/Shadownighter/ShdwnCraft/releases/new) и выберите существующий тег **v1.1.0**.
-2. Введите заголовок **ShdwnCraft 1.1.0 — единый каталог Modrinth и CurseForge**. Скопируйте текст из [RELEASE-1.1.0.md](RELEASE-1.1.0.md). В CMD можно выполнить `notepad RELEASE-1.1.0.md`.
-3. Прикрепите **ShdwnCraft-Setup-1.1.0.exe**, **latest.yml** и **SHA256SUMS** из корня проекта. Файл .blockmap для этой сборки не создаётся.
-4. Нажмите **Save draft**. Черновик не раздаёт обновление игрокам. Перед публикацией убедитесь, что выбран правильный тег, все файлы загрузились, а предварительная версия выключена.
-5. Когда будете готовы, опубликуйте обычный релиз как последний и проверьте обновление с установленной версии 1.0.0.
+```cmd
+start "" "https://github.com/Shadownighter/ShdwnCraft/releases/new"
+notepad RELEASE-1.2.0.md
+explorer .
+```
 
-Краткое описание для поля About можно скопировать вручную из description в package.json. Отправка исходников это поле не меняет.
+Выберите существующий тег v1.2.0. Заголовок — **ShdwnCraft 1.2.0 — перенос сборок и обновление модов**. Вставьте текст из RELEASE-1.2.0.md. Прикрепите три файла из корня проекта одной сборки
+
+- ShdwnCraft-Setup-1.2.0.exe
+- latest.yml
+- SHA256SUMS
+
+Выберите **Save draft**. До публикации проверьте каждый файл и тег. Для стабильного выпуска снимите отметку Pre-release, выберите Set as the latest release и нажмите Publish release, только когда будете готовы. После публикации проверьте получение обновления в установленной версии 1.1.0.
+
+## 6. Краткое описание репозитория
+
+Поле About на GitHub редактируется отдельно от README. Если хотите обновить его, откройте шестерёнку рядом с About и вставьте этот текст.
+
+> Лаунчер Minecraft Java Edition для Windows. Перенос сборок из других лаунчеров, обновление модов, общий каталог Modrinth и CurseForge, подбор Java и редактор скинов.

@@ -1,7 +1,7 @@
 {
   "name": "shdwncraft",
-  "version": "1.1.0",
-  "description": "Лаунчер Minecraft Java Edition для Windows с управлением сборками, общим каталогом Modrinth и CurseForge и редактором скинов",
+  "version": "1.2.0",
+  "description": "Лаунчер Minecraft Java Edition для Windows с переносом сборок, обновлением модов, каталогом Modrinth и CurseForge и редактором скинов",
   "main": "out/main.cjs",
   "scripts": {
     "test": "tsx --test tests/*.test.ts && runtime\\python.exe -I -B tests/check.py && runtime\\python.exe -I -B tests/providers.py",

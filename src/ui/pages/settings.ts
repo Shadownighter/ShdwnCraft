@@ -152,6 +152,16 @@ export function renderSettings(update: UpdateState): string {
         )}
       </div>
 
+      <div class="setting-row scale-setting">
+        <div class="stack" style="gap:2px">
+          <strong style="font-size:13px">Масштаб интерфейса</strong>
+          <small>Авто подстраивается под размер окна. В небольшом окне увеличение ограничено.</small>
+        </div>
+        ${Segmented([0,100,110,125,150,175,200].map(value => ({
+          id:String(value), label:value ? value+"%" : "Авто"
+        })), String(st.uiScale || 0), "setScale")}
+      </div>
+
       ${Switch("set-adaptiveGlow", "Подсветка под обложку", st.adaptiveGlow !== false, "Мягко подстраивает цвета лаунчера под картинку выбранной сборки", "auto-setting")}
       ${Switch("set-motion", "Плавные анимации", st.motion, "Плавные переходы между разделами и карточками", "auto-setting")}
       ${Switch("set-lowSpec", "Режим для слабых ПК", !!st.lowSpec, "Отключает размытие и свечение для максимальной скорости", "auto-setting")}
@@ -223,10 +233,10 @@ export function renderSettings(update: UpdateState): string {
 
       <div class="setting-row">
         <div class="stack" style="gap:2px;flex:1;min-width:180px">
-          <strong style="font-size:13px">Графика для игры</strong>
-          <small>Помогает на ноутбуках, если игра запускается на слабой встроенной графике</small>
+          <strong style="font-size:13px">Видеокарта для Minecraft</strong>
+          <small>Если у вас две видеокарты и Minecraft тормозит, нажмите кнопку. Windows будет отдавать предпочтение более мощной видеокарте. Если видеокарта одна, ничего менять не нужно.</small>
         </div>
-        ${Button({ cmd: "setHighPerfGpu", label: "Использовать мощную видеокарту", ico: "Zap" })}
+        ${Button({ cmd: "setHighPerfGpu", label: "Дать приоритет мощной видеокарте", ico: "Zap" })}
       </div>
 
       <div class="stack">

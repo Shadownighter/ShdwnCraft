@@ -20,7 +20,7 @@ const rendererCommands = new Set([
   "toggle", "toggleFavoritePack", "toggleFavoriteProject", "trash", "updateCheck",
   "updateDownload", "updateInstall", "updateMods", "updateStatus", "versions",
   "wardrobeAddByNick", "wardrobeAddFile", "wardrobeDelete", "wardrobeList", "wardrobeSaveCurrent",
-  "wardrobeWear", "worldSeed", "worlds",
+  "gameSkin", "wardrobeWear", "worldSeed", "worlds",
 ]);
 
 export function isRendererCommand(command: unknown): command is string {

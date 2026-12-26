@@ -8,7 +8,7 @@ from archive_security import archive_target, checked_zip_entries
 
 MR = "https://api.modrinth.com/v2/"
 CF = "https://shdwncraft-curseforge.fxcxgj2023.workers.dev/v1/"
-UA = "Shadownighter/ShdwnCraft/1.1.0 (personal desktop launcher)"
+UA = "Shadownighter/ShdwnCraft/1.2.0 (personal desktop launcher)"
 FOLDERS = {"mod": "mods", "resourcepack": "resourcepacks", "shader": "shaderpacks"}
 CLASSES = {"mod": 6, "modpack": 4471, "resourcepack": 12, "shader": 6552}
 LOADERS = {"vanilla": 0, "forge": 1, "fabric": 4, "quilt": 5, "neoforge": 6}
@@ -376,7 +376,7 @@ def search(d, quick=False):
                 name=x["name"],
                 desc=x["summary"],
                 image=(x.get("logo") or {}).get("thumbnailUrl", ""),
-                gallery=((x.get("screenshots") or [{}])[0]).get("thumbnailUrl")
+                gallery=((x.get("screenshots") or [{}])[0]).get("url" if d.get("coverOnly") else "thumbnailUrl")
                 or ((x.get("screenshots") or [{}])[0]).get("url")
                 or "",
                 count=x["downloadCount"],
@@ -450,6 +450,35 @@ def search(d, quick=False):
     return [_mr_row(x) for x in rows]
 
 
+def find_pack_covers(name):
+    """Только точные совпадения среди сборок. Не используем логотипы модов."""
+    from concurrent.futures import ThreadPoolExecutor
+    query = re.sub(r"\s+\(\d+\)$", "", name.strip())
+    key = project_name(query)
+    if (len(key) < 3 or len(query) > 100 or not any(c.isalpha() for c in key)
+            or re.search(r"[\\/:@]", query)
+            or re.fullmatch(r"(?:minecraft)?(?:forge|neoforge|fabric|quilt|vanilla)?[\d.]*", key)
+            or key in {"mods", "modpack", "сборка", "моясборка", "новаясборка", "импорт", "test"}):
+        return []
+    matches = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(search, dict(source=src, type="modpack", query=query,
+                                        coverOnly=True), quick=True) for src in ("mr", "cf")]
+        for job in jobs:
+            try:
+                rows = [row for row in job.result() if project_name(row["name"]) == key]
+            except (Problem, requests.RequestException, ValueError, KeyError, TypeError):
+                continue
+            if len(rows) > 1:
+                return []
+            matches.extend(rows)
+    if len(matches) > 1:
+        authors = {project_name(row.get("author") or "") for row in matches}
+        if "" in authors or len(authors) > 1:
+            return []
+    return list(dict.fromkeys(row["gallery"] for row in matches if row.get("gallery")))
+
+
 def featured_modpacks():
     rows = api(
         "search",
@@ -516,6 +545,7 @@ def cf_file(project, fileid=None, kind=None, p=None, manual=False):
         hashes={"sha1": next((i["value"] for i in f["hashes"] if i["algo"] == 1), None)},
         ref={"cf": project, "file": f["id"]},
         deps=[dict(cf=x["modId"]) for x in f.get("dependencies", []) if x["relationType"] == 3],
+        stable=f.get("releaseType") == 1,
         versionNumber=f.get("displayName") or f["fileName"],
         gameVersions=f.get("gameVersions") or [],
     )
@@ -819,40 +849,162 @@ def optimization_preset(d, folder):
     return available
 
 
-def check_updates(folder, p):
+def _modrinth_hashes(hashes, **filters):
+    path = "version_files/update" if filters else "version_files"
+    response = quick_request("POST", MR + path, json={
+        "hashes": hashes, "algorithm": "sha1", **filters,
+    })
+    need(response.status_code == 200, "Modrinth временно недоступен")
+    result = response.json()
+    need(isinstance(result, dict), "Не удалось получить версии модов")
+    return result
+
+
+def _curseforge_match(file, digest, p):
+    # Название только сужает поиск. Привязка допустима при точном совпадении файла.
+    meta = _read_jar_meta(file)
+    name = meta["modName"] or meta["modId"]
+    if not name:
+        return None
+    params = dict(gameVersion=p["mc"], modLoaderType=LOADERS[p["loader"]])
+    rows = api("mods/search", dict(params, gameId=432, classId=6,
+               pageSize=18, searchFilter=name[:100]), True, quick=True)
+    for project in rows[:2]:
+        files = api(f"mods/{int(project['id'])}/files", dict(params, pageSize=40), True, quick=True)
+        for row in files:
+            if (file_sha1(row) or "").lower() == digest:
+                return {"cf": project["id"], "file": row["id"], "sha1": digest}
+    return None
+
+
+def check_updates(folder, p, report=False, automatic=False):
+    from concurrent.futures import ThreadPoolExecutor
+    from collections import Counter
     refs = records(folder)
-    updates = []
-    for rel, ref in refs.items():
-        if not rel.startswith("mods/"):
+    mods = folder / "mods"
+    need(not mods.is_symlink() and not getattr(mods, "is_junction", lambda: False)(), "Папка модов является ссылкой.")
+    files = {}
+    for file in sorted(mods.iterdir()) if mods.is_dir() else []:
+        if file.is_symlink() or not file.is_file() or not file.name.lower().endswith((".jar", ".jar.disabled")):
             continue
-        active = folder / rel
-        disabled = folder / (rel + ".disabled")
-        if not active.exists() and not disabled.exists():
+        rel = "mods/" + file.name.removesuffix(".disabled")
+        files[rel] = file if rel not in files else None
+    if files:
+        need(p["loader"] in LOADERS and p["loader"] != "vanilla",
+             "Укажите загрузчик модов в настройках сборки.")
+    errors = (Problem, requests.RequestException, OSError, ValueError, KeyError, TypeError)
+    unknown, found, latest_by_path = {}, {}, {}
+    failed = set()
+    for rel, file in files.items():
+        if not file:
             continue
-        provider = "cf" if "cf" in ref else "mr" if "mr" in ref else None
-        if not provider:
+        ref = refs.get(rel) or {}
+        if ("cf" in ref or ("mr" in ref and not report)) and not ref.get("sha1"):
+            found[rel] = ref
             continue
-        current_ver = str(ref.get("version" if provider == "mr" else "file", ""))
-        project_id = ref[provider]
         try:
-            latest = getfile({provider: project_id}, "mod", p)
-        except Problem:
+            with file.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha1").hexdigest()
+            if ref.get("sha1") == digest and "cf" in ref:
+                found[rel] = ref
+            else:
+                unknown[rel] = digest
+        except OSError:
+            failed.add(rel)
+
+    paths = list(unknown)
+    for start in range(0, len(paths), 100):
+        chunk = paths[start:start+100]
+        try:
+            matches = _modrinth_hashes(list({unknown[rel] for rel in chunk}))
+        except errors:
+            failed.update(chunk)
             continue
-        latest_ver = str(latest["ref"].get("version" if provider == "mr" else "file", ""))
-        if latest_ver and latest_ver != current_ver:
-            updates.append(
-                dict(
-                    path=rel,
-                    provider=provider,
-                    projectId=str(project_id),
-                    currentFile=Path(rel).name,
-                    latestFile=latest["name"],
-                    latestVersion=latest.get("versionNumber", latest_ver),
-                    latestRef=latest["ref"],
-                    disabled=disabled.exists(),
-                )
-            )
-    return updates
+        matched = {}
+        for rel in chunk:
+            digest = unknown[rel]
+            current = matches.get(digest)
+            if current and current.get("project_id") and current.get("id"):
+                found[rel] = dict(mr=current["project_id"], version=current["id"], sha1=digest)
+                matched[rel] = digest
+        if not matched:
+            continue
+        try:
+            newer = _modrinth_hashes(list(set(matched.values())), loaders=[p["loader"]],
+                                      game_versions=[p["mc"]], version_types=["release"])
+        except errors:
+            failed.update(matched)
+            continue
+        for rel, digest in matched.items():
+            v = newer.get(digest)
+            current = matches[digest]
+            if not v or v.get("project_id") != current["project_id"] or p["loader"] not in v.get("loaders", []) or p["mc"] not in v.get("game_versions", []):
+                failed.add(rel)
+                continue
+            if v.get("id") == current["id"]:
+                continue
+            if v.get("version_type") != "release" or not v.get("date_published") or not current.get("date_published"):
+                failed.add(rel)
+                continue
+            if v["date_published"] <= current["date_published"]:
+                continue
+            primary = next((f for f in v["files"] if f.get("primary")), None)
+            if not primary or not v.get("id"):
+                failed.add(rel)
+            else:
+                latest_by_path[rel] = dict(name=primary["filename"], versionNumber=v.get("version_number"),
+                                           ref=dict(mr=v["project_id"], version=v["id"]))
+
+    def lookup(rel):
+        try:
+            ref = found.get(rel) or _curseforge_match(files[rel], unknown[rel], p)
+            if ref:
+                source = "cf" if "cf" in ref else "mr"
+                latest = getfile({source: ref[source]}, "mod", p)
+                if latest.get("stable") is False:
+                    return rel, None, None
+                return rel, ref, latest
+        except errors:
+            return rel, None, None
+        return rel, None, False
+
+    pending = [rel for rel in files if files[rel] and rel not in failed and
+               not (rel in unknown and rel in found)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for rel, ref, latest in pool.map(lookup, pending):
+            if ref:
+                found[rel] = ref
+                latest_by_path[rel] = latest
+            elif latest is None:
+                failed.add(rel)
+
+    def identity(ref):
+        return str(ref.get("mr", "")), str(ref.get("cf", ""))
+    counts = Counter(identity(ref) for ref in found.values())
+    updates, checked = [], 0
+    statuses = {file.name: "unknown" for file in files.values() if file}
+    for rel, ref in found.items():
+        if counts[identity(ref)] != 1 or rel in failed:
+            continue
+        checked += 1
+        statuses[files[rel].name] = "current"
+        source = "cf" if "cf" in ref else "mr"
+        field = "file" if source == "cf" else "version"
+        latest = latest_by_path.get(rel)
+        if not latest or str(latest["ref"][field]) == str(ref.get(field)):
+            continue
+        if source == "cf" and int(latest["ref"][field]) <= int(ref.get(field) or 0):
+            continue
+        statuses[files[rel].name] = "update"
+        updates.append(dict(path=rel, provider=source, projectId=str(ref[source]),
+                            currentFile=Path(rel).name, latestFile=latest["name"],
+                            latestVersion=latest.get("versionNumber") or str(latest["ref"][field]),
+                            latestRef=latest["ref"], disabled=files[rel].name.endswith(".disabled")))
+    for rel in failed:
+        statuses[files[rel].name] = "failed"
+    if not automatic and any(refs.get(rel) != ref for rel, ref in found.items()):
+        save(folder, {**refs, **found})
+    return dict(updates=updates, statuses=statuses, total=len(files), checked=checked, failed=len(failed)) if report else updates
 
 
 def _rollback_root(root: Path, pack_id: str) -> Path:
@@ -880,6 +1032,7 @@ def _latest_mod_rollback(root: Path, pack_id: str):
 
 def update_mods(root: Path, folder: Path, p, items):
     need(items, "Не выбраны моды для обновления.")
+    progress("Сохраняем копию модов…", stage="mod-update")
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
     snap = _rollback_root(root, p["id"]) / f"mods-rollback-{ts}"
     snap.mkdir(parents=True, exist_ok=True)
@@ -897,8 +1050,22 @@ def update_mods(root: Path, folder: Path, p, items):
                 shutil.copy2(f, snap_mods / f.name)
     updated_count = 0
     try:
-        for item in items:
+        for index, item in enumerate(items, 1):
+            progress("Подбираем файлы…", stage="mod-update", current=index, total=len(items))
             ref = item["latestRef"]
+            if item.get("path"):
+                rel = content_path(item["path"])
+                old_ref = refs_before.get(rel, {})
+                provider = item.get("provider")
+                need(provider in ("mr", "cf") and rel.startswith("mods/") and
+                     str(old_ref.get(provider)) == str(ref.get(provider)) == str(item.get("projectId")),
+                     "Список модов изменился. Проверьте обновления ещё раз.")
+                if old_ref.get("sha1"):
+                    src = folder / (rel + (".disabled" if item.get("disabled") else ""))
+                    need(src.is_file() and not src.is_symlink(), "Файл мода изменился. Повторите проверку.")
+                    with src.open("rb") as stream:
+                        need(hashlib.file_digest(stream, "sha1").hexdigest() == old_ref["sha1"],
+                             "Файл мода изменился. Повторите проверку.")
             install_content(folder, ref, "mod", p)
             updated_count += 1
         after_files = {f.name for f in mods_dir.iterdir() if f.is_file()} if mods_dir.exists() else set()
@@ -916,6 +1083,7 @@ def update_mods(root: Path, folder: Path, p, items):
         )
         (snap / "meta.tmp").replace(snap / "meta.json")
     except Exception:
+        progress("Восстанавливаем предыдущие версии…", stage="mod-update")
         # Откат к снимку при частичном сбое
         if mods_dir.exists():
             for f in list(mods_dir.iterdir()):
@@ -1961,6 +2129,8 @@ def process(d):
     base.mkdir(exist_ok=True, parents=True)
     if cmd == "inferModProfile":
         return infer_mod_profile(folder_mod_samples(Path(d["path"])), d.get("mc"), d.get("loader"), d.get("build", ""))
+    if cmd == "findPackCovers":
+        return find_pack_covers(d["name"])
     if cmd == "search":
         return search(d)
     if cmd == "featuredModpacks":
@@ -1972,7 +2142,7 @@ def process(d):
     if cmd == "optimizationPreset":
         return optimization_preset(d, base / (p.get("dir") or p["id"]))
     if cmd == "checkUpdates":
-        return check_updates(base / (p.get("dir") or p["id"]), p)
+        return check_updates(base / (p.get("dir") or p["id"]), p, report=True, automatic=d.get("automatic", False))
     if cmd == "updateMods":
         return update_mods(root, base / (p.get("dir") or p["id"]), p, d.get("items", []))
     if cmd == "rollbackMods":

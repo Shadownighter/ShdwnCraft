@@ -8,6 +8,7 @@ import {
   loaders,
   isValidPackIcon,
   normalizeState,
+  readProfileTheme,
 } from "../src/settings";
 
 test("не допускаем пути вместо идентификатора", () => {
@@ -144,4 +145,17 @@ test("валидация умных иконок сборки", () => {
   assert.equal(isValidPackIcon("file:../bad.png"), false);
   assert.equal(isValidPackIcon("javascript:alert(1)"), false);
   assert.equal(isValidPackIcon("https://evil.example/icon.png"), false);
+});
+
+test("Масштаб сохраняется после перезапуска, неизвестные значения включают авто", () => {
+  const saved = JSON.stringify(normalizeState({uiScale: 150}));
+  assert.equal(normalizeState(JSON.parse(saved)).uiScale, 150);
+  assert.equal(normalizeState({uiScale: 900}).uiScale, 0);
+  assert.equal(normalizeState({}).uiScale, 0);
+});
+
+test("Цвета фона игрока сохраняются вместе с параметрами подсветки", () => {
+  const theme = {style:"gradient",color:"#ac9412",end:"#2367fd",dynamic:true,cover:true};
+  assert.deepEqual(normalizeState(JSON.parse(JSON.stringify({profileTheme:theme}))).profileTheme, theme);
+  assert.equal(readProfileTheme({...theme,end:"invalid"})?.end, undefined);
 });

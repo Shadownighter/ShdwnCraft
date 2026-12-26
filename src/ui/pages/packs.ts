@@ -315,6 +315,8 @@ export function renderPacks(loadingFiles = false): string {
         <div class="split">
           <small>Файлов: ${store.items.length}${q ? ` (найдено ${filtered.length})` : ""} · Перетащите ${store.packTab === "mods" ? ".jar" : ".zip"} в окно, чтобы добавить</small>
           <div class="row">
+            ${store.packTab === "mods" && p.loader !== "vanilla" && store.items.length
+              ? '<button class="ui-btn mod-updates-filter" type="button" data-cmd="filterModUpdates" aria-pressed="false">Есть обновления</button>' : ""}
             <input id="file-filter" class="ui-input" style="width:220px" placeholder="Фильтр по названию…" value="${esc(store.fileQuery)}">
             ${Button({ cmd: `open:${store.packTab}`, ico: "FolderOpen", variant: "icon", title: "Открыть папку" })}
           </div>
@@ -346,6 +348,7 @@ export function renderPacks(loadingFiles = false): string {
                               ? `<span class="tag">${esc(verText)}</span>`
                               : ""
                         }
+                        ${store.packTab === "mods" && p.loader !== "vanilla" ? '<span class="mod-freshness" role="img"></span>' : ""}
                         ${dup ? `<span class="tag is-warn" title="В папке mods найдено несколько версий одного мода">Повтор мода</span>` : ""}
                         ${incompat ? `<span class="tag compatibility-badge">Не подходит</span>` : ""}
                       </div>
@@ -362,6 +365,7 @@ export function renderPacks(loadingFiles = false): string {
                   </div>`;
                 })
                 .join("")}</div>`
+            : q ? "<p>По этому запросу ничего не найдено.</p>"
             : showQuickOpt && !store.items.length ? `<div class="empty-cards-grid">${[
  ["add","Найти моды в Каталоге","Найдите моды для этой сборки"],
  ["quickOptFps","Установить набор для плавной игры (FPS)","Сначала покажем подходящие моды"],

@@ -46,35 +46,43 @@ export function mountPalette(save:(value:ProfileTheme)=>Promise<boolean>) {
   if (!card || !panel || !trigger || panel.matches(":popover-open")) return;
   let draft = {...theme()};
   const input = panel.querySelector<HTMLInputElement>("input[type=color]")!;
+  const endInput = panel.querySelector<HTMLInputElement>("#player-end")!;
+  const endColor = () => draft.end || matchPreset(draft.color)?.stops.at(-1) || "#7449cc";
   const preview = () => {
     if (draft.style === "skin") sampleSkin(card);
     panel.querySelectorAll<HTMLElement>("[data-palette-mode]").forEach(el => {
       el.hidden = el.dataset.paletteMode !== draft.style;
     });
-    const preset = matchPreset(draft.color);
+    const preset = matchPreset(draft.color, draft.end);
     card.style.setProperty("--m1", draft.style === "skin" ? `var(--skin-tone,${draft.color})` : draft.color);
-    if (preset && draft.style === "gradient") card.style.setProperty("--player-gradient",gradient(preset.stops));
+    if (draft.style === "gradient" && (preset || draft.end)) card.style.setProperty("--player-gradient",gradient(preset?.stops ?? [draft.color,endColor()]));
     else card.style.removeProperty("--player-gradient");
     card.classList.toggle("cover-tint",draft.cover);
     card.classList.toggle("prism",draft.style === "gradient" && preset?.stops.length === 4);
     card.classList.toggle("flat",draft.style === "solid");
     card.classList.toggle("flow",draft.dynamic && draft.style !== "solid");
     panel.querySelectorAll<HTMLElement>("[data-mode],[data-mesh]").forEach(b =>
-      b.setAttribute("aria-pressed",String(b.dataset.mode === draft.style || b.dataset.mesh === draft.color.toLowerCase())));
-    input.parentElement!.hidden = draft.style === "skin";
+      b.setAttribute("aria-pressed",String(b.dataset.mode === draft.style || (b.dataset.mesh === draft.color.toLowerCase() && (draft.style !== "gradient" || !!preset)))));
+    panel.querySelector<HTMLElement>(".player-colors")!.hidden = draft.style === "skin";
+    panel.querySelector<HTMLElement>("#player-start-label")!.textContent = draft.style === "solid" ? "Свой цвет" : "Начало";
+    endInput.value = endColor();
+    panel.querySelector("output[for=player-end]")!.textContent = endInput.value.toUpperCase();
     input.value = draft.color;
     panel.querySelector("output")!.textContent = draft.color.toUpperCase();
     panel.querySelector<HTMLInputElement>("#player-cover")!.checked = draft.cover;
     panel.querySelector<HTMLInputElement>("#player-flow")!.checked = draft.dynamic;
   };
   preview();
+  const positionPalette = () => {
+    const r = trigger.getBoundingClientRect();
+    panel.style.left = Math.max(8,Math.min(innerWidth-panel.offsetWidth-8,r.right-panel.offsetWidth))+"px";
+    panel.style.top = Math.max(8,r.bottom+panel.offsetHeight+12>innerHeight ? r.top-panel.offsetHeight-8 : r.bottom+8)+"px";
+  };
   trigger.onclick = () => {
     draft = {...theme()};
     preview();
-    const r = trigger.getBoundingClientRect();
     panel.showPopover();
-    panel.style.left = Math.max(8,Math.min(innerWidth-panel.offsetWidth-8,r.right-panel.offsetWidth))+"px";
-    panel.style.top = Math.max(8,r.bottom+panel.offsetHeight+12>innerHeight ? r.top-panel.offsetHeight-8 : r.bottom+8)+"px";
+    positionPalette();
   };
   panel.onbeforetoggle = e => {
     if ((e as ToggleEvent).newState === "closed") { draft = {...theme()}; preview(); }
@@ -84,7 +92,11 @@ export function mountPalette(save:(value:ProfileTheme)=>Promise<boolean>) {
     draft.color = color;
     preview();
   };
-  input.oninput = () => selectColor(input.value);
+  input.oninput = () => {
+    if (draft.style === "gradient") draft.end = endColor();
+    selectColor(input.value);
+  };
+  endInput.oninput = () => { draft.end = endInput.value; preview(); };
   panel.onchange = e => {
     const el = e.target as HTMLInputElement;
     if (el.id === "player-flow") draft.dynamic = el.checked;
@@ -94,10 +106,15 @@ export function mountPalette(save:(value:ProfileTheme)=>Promise<boolean>) {
   panel.onclick = async e => {
     const b = (e.target as Element).closest("button");
     if (!b) return;
-    if (b.dataset.mesh) selectColor(b.dataset.mesh);
+    if (b.dataset.mesh) {
+      if (draft.style === "gradient") delete draft.end;
+      selectColor(b.dataset.mesh);
+    }
     if (b.dataset.mode) {
       draft.style = b.dataset.mode;
+      if (draft.style === "gradient" && !matchPreset(draft.color)) draft.end = endColor();
       preview();
+      positionPalette();
     }
     if (b.id === "player-cancel") panel.hidePopover();
     if (b.id === "player-save") {
@@ -281,7 +298,10 @@ export function renderHome(): string {
         ${ACCENT_SWATCHES.map(color => `<button type="button" data-mesh="${color}" title="${color}" aria-label="${color}" style="background:${color}"></button>`).join("")}
       </div>
       <small data-palette-mode="skin" hidden style="line-height:28px">Цвет подбирается по скину.</small>
-      <div class="row"><input type="color" aria-label="Свой цвет"><output></output></div>
+      </div>
+      <div class="player-colors">
+        <label><span id="player-start-label">Начало</span><span class="row"><input id="player-start" type="color"><output for="player-start"></output></span></label>
+        <label data-palette-mode="gradient"><span>Конец</span><span class="row"><input id="player-end" type="color"><output for="player-end"></output></span></label>
       </div>
       <label>Подсветка под обложку<input class="ui-switch" id="player-cover" type="checkbox"></label>
       <label>Динамический градиент<input class="ui-switch" id="player-flow" type="checkbox"></label>

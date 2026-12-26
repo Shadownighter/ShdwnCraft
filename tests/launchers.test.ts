@@ -8,6 +8,8 @@ import {
   detectExternalLaunchersFromPaths,
   scanExternal,
   importExternalInstance,
+  readInstanceIcon,
+  readInstanceCover,
 } from "../src/launchers";
 
 test("Поиск и перенос сборок из Prism, CurseForge и .minecraft (включая кириллицу)", async () => {
@@ -143,4 +145,111 @@ test("Общая папка Legacy даёт одну запись и перен�
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("Импорт иконки из CurseForge, локального файла и каталога Prism", async t => {
+  const root = fs.mkdtempSync(join(os.tmpdir(), "shd-icon-"));
+  t.after(() => fs.rmSync(root, {recursive:true,force:true}));
+  const pack = join(root,"instances","Example");
+  const game = join(pack,".minecraft");
+  fs.mkdirSync(game,{recursive:true});
+  const png = Buffer.from("image fixture");
+  const decode = (b:Buffer) => b.equals(png) ? b : undefined;
+  const url = "https://media.forgecdn.net/avatars/thumbnails/879/602/256/256/test.png";
+  const request = t.mock.method(globalThis, "fetch", async (input:URL) => {
+    assert.equal(input.href, url);
+    return new Response(new Uint8Array(png));
+  });
+  const meta = join(pack,"minecraftinstance.json");
+  fs.writeFileSync(meta,JSON.stringify({installedModpack:{thumbnailUrl:url}}));
+  fs.writeFileSync(join(pack,"icon.png"),png);
+  assert.deepEqual(await readInstanceIcon(pack,decode),png);
+  assert.equal(request.mock.callCount(),0);
+  fs.writeFileSync(join(pack,"icon.png"),"broken");
+  assert.deepEqual(await readInstanceIcon(pack,decode),png);
+  assert.equal(request.mock.callCount(),1);
+  fs.writeFileSync(meta,JSON.stringify({icon:"../../private.png",iconUrl:"https://example.org/icon.png"}));
+  fs.writeFileSync(join(root,"private.png"),png);
+  assert.equal(await readInstanceIcon(pack,decode),undefined);
+  assert.equal(request.mock.callCount(),1);
+  fs.writeFileSync(join(pack,"instance.cfg"),"iconKey=MyPack");
+  fs.mkdirSync(join(root,"icons"));
+  fs.writeFileSync(join(root,"icons","MyPack.png"),png);
+  assert.deepEqual(await readInstanceIcon(game,decode),png);
+});
+
+test("Различаем лаунчеры при ручном выборе каталога и не путаем ATLauncher с TLauncher", t => {
+  const root = fs.mkdtempSync(join(os.tmpdir(), "shd-sources-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const [dir, label] of [
+    ["PineconeMC","PineconeMC"], ["TL Legacy","Legacy Launcher / TL Legacy"],
+    ["TLauncher","TLauncher"], ["com.modrinth.theseus","Modrinth App"],
+    ["Ely Prism Launcher","ElyPrismLauncher"], ["PrismLauncher","Prism Launcher"],
+    ["MultiMC","MultiMC"], ["CurseForge","CurseForge App"], ["ATLauncher","ATLauncher"],
+    ["gdlauncher_carbon","GDLauncher"], [".sklauncher","SKlauncher"], [".minecraft","Обычный Minecraft"],
+  ]) {
+    const folder = join(root,dir);
+    fs.mkdirSync(join(folder,"mods"), {recursive:true});
+    assert.equal(scanExternal(folder)[0]?.launcher, label, dir);
+  }
+});
+
+test("Конфиг ElyPrismLauncher важнее общего имени Prism, пустая копия не дублирует игру", t => {
+  const root = fs.mkdtempSync(join(os.tmpdir(), "shd-ely-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const data = join(root,"PrismLauncher");
+  const instances = join(data,"instances");
+  for (const folder of [data,instances]) {
+    fs.mkdirSync(join(folder,"Test"),{recursive:true});
+    fs.writeFileSync(join(folder,"Test","mmc-pack.json"),"{}");
+  }
+  fs.mkdirSync(join(data,"Test","minecraft","mods"),{recursive:true});
+  fs.writeFileSync(join(data,"prismlauncher.cfg"),"");
+  assert.equal(scanExternal(data)[0]?.launcher,"Prism Launcher");
+  fs.writeFileSync(join(data,"elyprismlauncher.cfg"),"");
+  const rows = scanExternal(data);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].launcher,"ElyPrismLauncher");
+  assert.equal(rows[0].sourceDir,join(data,"Test","minecraft"));
+  fs.mkdirSync(join(instances,"Other","minecraft"),{recursive:true});
+  fs.writeFileSync(join(instances,"Other","instance.cfg"),"name=Other");
+  assert.equal(detectExternalLaunchersFromPaths({prismInstances:[instances]})[0]?.launcher,"ElyPrismLauncher");
+});
+
+test("Обложка импортируется отдельно от иконки и не читает файлы за пределами сборки", async t => {
+  const root = fs.mkdtempSync(join(os.tmpdir(), "shd-cover-"));
+  t.after(() => fs.rmSync(root, {recursive:true,force:true}));
+  const pack = join(root,"Test");
+  const game = join(pack,"minecraft");
+  fs.mkdirSync(game,{recursive:true});
+  fs.writeFileSync(join(pack,"icon.png"),"icon");
+  fs.writeFileSync(join(root,"private.jpg"),"private");
+  fs.writeFileSync(join(pack,"profile.json"),JSON.stringify({cover:"../private.jpg"}));
+  const decode = (b:Buffer) => b.toString() === "broken" ? undefined : b;
+  assert.equal(await readInstanceCover(game,decode),undefined);
+  fs.writeFileSync(join(game,"cover.png"),"broken");
+  fs.writeFileSync(join(pack,"banner.webp"),"banner");
+  assert.equal((await readInstanceCover(game,decode))?.toString(),"banner");
+  fs.writeFileSync(join(pack,"profile.json"),JSON.stringify({backgroundImage:"art.jpg"}));
+  fs.writeFileSync(join(pack,"art.jpg"),"art");
+  assert.equal((await readInstanceCover(game,decode))?.toString(),"art");
+  assert.equal((await readInstanceIcon(game,decode))?.toString(),"icon");
+});
+
+test("Поиск обложки в каталогах только при отсутствии оригинала и только с доверенных CDN", async t => {
+  const root = fs.mkdtempSync(join(os.tmpdir(), "shd-cover-search-"));
+  t.after(() => fs.rmSync(root, {recursive:true,force:true}));
+  const url = "https://cdn.modrinth.com/data/abc/images/art.png";
+  const lookup = t.mock.fn(async () => ["https://example.org/art.png",url]);
+  const request = t.mock.method(globalThis, "fetch", async (input:URL) => {
+    assert.equal(input.href,url);
+    return new Response("catalog");
+  });
+  const read = () => readInstanceCover(root, bytes => bytes, lookup);
+  fs.writeFileSync(join(root,"cover.png"),"original");
+  assert.equal((await read())?.toString(),"original");
+  assert.equal(lookup.mock.callCount(),0);
+  fs.unlinkSync(join(root,"cover.png"));
+  assert.equal((await read())?.toString(),"catalog");
+  assert.equal(request.mock.callCount(),1);
 });

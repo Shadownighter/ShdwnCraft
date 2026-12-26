@@ -6,6 +6,54 @@ import engine, catalog
 
 
 class Test(unittest.TestCase):
+    def test_java_download(self):
+        import java_runtime, hashlib
+        from unittest.mock import patch, MagicMock
+        original = engine.mc.install.install_jvm_runtime
+        with patch.object(engine, "game", side_effect=lambda d: engine.mc.install.install_jvm_runtime("test", "dir")):
+            self.assertIsNone(engine.main({"cmd":"repair"}))
+        self.assertIs(engine.mc.install.install_jvm_runtime, original)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(java_runtime.requests, "get") as get:
+            response = get.return_value.__enter__.return_value
+            response.is_redirect = False
+            response.headers = {"Content-Length":"6"}
+            response.iter_content.return_value = [b"abc", b"def"]
+            report = MagicMock()
+            url = "https://github.com/adoptium/test"
+            java_runtime.download_temurin(url, hashlib.sha256(b"abcdef").hexdigest(), Path(tmp)/"runtime", report, 21)
+            self.assertEqual(report.call_args.kwargs["percent"], 100)
+            self.assertEqual(report.call_args.kwargs["current"], 6)
+            with self.assertRaises(ValueError):
+                java_runtime.download_temurin(url, "0"*64, Path(tmp)/"broken", report, 21)
+
+    def test_shader_queue_target(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as path:
+            folder = Path(path) / "imported"
+            folder.mkdir()
+            item = {"ref": {"cf": "123"}, "name": "shader.zip"}
+            def receive(meta, target):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zipfile.ZipFile(target, "w") as z:
+                    z.writestr("shaders/test.fsh", "test")
+            with patch.object(catalog, "getfile", return_value=item) as getfile, patch.object(catalog, "receive_file", receive):
+                catalog.install_content(folder, {"cf":"123"}, "shader", {}, lambda *args, **kwargs: None)
+                getfile.assert_called_once_with({"cf":"123"}, "shader", {}, True)
+            self.assertTrue(zipfile.is_zipfile(folder / "shaderpacks" / "shader.zip"))
+            self.assertIn(("cf", "123"), catalog._installed_project_ids(folder))
+
+    def test_import_runtime(self):
+        for version, expected in [("1.16.5", 8), ("1.19.2", 17), ("1.20.4", 17), ("1.20.5", 21), ("26.1", 25)]:
+            self.assertEqual(engine.game_java_major(version, {}), expected)
+        with tempfile.TemporaryDirectory() as path:
+            folder = Path(path)
+            (folder / "mods").mkdir()
+            with zipfile.ZipFile(folder / "mods" / "test.jar", "w") as jar:
+                jar.writestr("fabric.mod.json", json.dumps({"depends": {"java": ">=21"}}))
+            self.assertEqual(engine.mod_java_major(folder, "fabric", 17), 21)
+            self.assertEqual(engine.mod_java_major(folder, "forge", 17), 17)
+            self.assertEqual(engine.mod_java_major(folder, "vanilla", 17), 17)
+
     def test_detached_session_defaults(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)

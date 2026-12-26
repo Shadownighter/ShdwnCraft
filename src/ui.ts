@@ -374,6 +374,7 @@ const CMD_LOADING: Record<string, ButtonLoadingOptions> = {
   trash: {},
   accent: {},
   setTheme: {},
+  setScale: {},
   setDensity: {},
   setFont: {},
   setMemoryMode: {},
@@ -410,6 +411,7 @@ const CMD_LOADING: Record<string, ButtonLoadingOptions> = {
   confirmSaveWardrobe: { text: "Сохранение…" },
   wardrobeAddFileBtn: { text: "Загрузка…" },
   wardrobeAddNickBtn: { text: "Загрузка…" },
+  gameSkinAction: { text:"Подготовка…" },
   wearWardrobe: { text: "Применение…" },
   delWardrobe: {},
   skin: { text: "Экспорт…" },
@@ -753,6 +755,7 @@ function showWindowDialog(dialog: HTMLDialogElement) {
 document.addEventListener("close", event => {
   const dialog = event.target;
   if (!(dialog instanceof HTMLDialogElement) || dialog.open) return;
+  if (dialog === modal && updatingMods) renderDownloadDock();
   const index = windowDialogs.indexOf(dialog);
   if (index >= 0) windowDialogs.splice(index, 1);
   syncDialogTitlebar();
@@ -918,15 +921,36 @@ function syncDownloadControls(host: HTMLElement, p: LiveProgress) {
   if (percent === null) bar.removeAttribute("aria-valuenow");
   else bar.setAttribute("aria-valuenow", String(Math.round(percent)));
   host.querySelector<HTMLElement>(".dl-cancel-btn")!.hidden =
-    !queued && (!p.text || p.stage === "update" || p.stage === "external-import");
+    updatingMods || (!queued && (!p.text || p.stage === "update" || p.stage === "external-import"));
   return percent;
+}
+
+let updatingMods = false;
+function showModProgress(p: LiveProgress) {
+  const block = modal.querySelector<HTMLElement>("#mod-progress");
+  if (!updatingMods || !modal.open || !block) return;
+  block.hidden = false;
+  if (p.stage === "mod-update" && p.current && p.total)
+    block.querySelector("strong")!.textContent = `Мод ${p.current} из ${p.total}`;
+  block.querySelector(".mod-file")!.textContent = p.text;
+  const percent = progressPercent(p);
+  const bar = block.querySelector<HTMLElement>(".bar")!;
+  bar.classList.toggle("indeterminate", percent === null);
+  bar.querySelector("span")!.style.width = (percent ?? 0) + "%";
+  if (percent === null) bar.removeAttribute("aria-valuenow");
+  else bar.setAttribute("aria-valuenow", String(Math.round(percent)));
+  block.querySelector("small")!.textContent = [
+    percent !== null ? Math.round(percent) + "%" : "",
+    p.unit === "bytes" ? progressMetrics(p) : "",
+    p.speed ? fmtBytes(p.speed) + "/с" : "",
+  ].filter(Boolean).join(" · ");
 }
 
 function renderDownloadDock() {
   const p = visibleProgress();
   const running = store.queue.find(item => item.status === "running");
   const pending = store.queue.filter(item => item.status === "pending").length;
-  const show = !store.popoverOpen && (!!p.text || !!running || pending > 0) && p.stage !== "external-import";
+  const show = !(updatingMods && modal.open) && !store.popoverOpen && (!!p.text || !!running || pending > 0) && p.stage !== "external-import";
   downloadDock.hidden = !show;
   document.body.classList.toggle("dl-dock-open", show);
   if (!show) return;
@@ -1466,6 +1490,63 @@ function showCrashModal(report: {
 
 let defaultSkin: Promise<string> | undefined;
 
+type ModStatus = "current" | "update" | "unknown" | "failed" | "checking";
+const modHints: Record<ModStatus,string> = {
+  current:"Актуально для этой сборки", update:"Доступно обновление",
+  unknown:"Не проверено — мод не распознан или есть дубликаты",
+  failed:"Не удалось проверить. Повторите позже.", checking:"Проверяем обновления…",
+};
+let modCheckRevision = 0;
+let checkedPack = "";
+let modStatuses: Record<string, ModStatus> | undefined;
+let updatesOnly = false;
+
+function displayModStatuses() {
+  const filter = content.querySelector<HTMLButtonElement>(".mod-updates-filter");
+  if (!filter) return;
+  const ready = checkedPack === currentPack()?.id && modStatuses;
+  const count = ready ? Object.values(ready).filter(s => s === "update").length : 0;
+  filter.textContent = ready ? `Есть обновления (${count})` : "Проверяем моды…";
+  filter.disabled = !ready;
+  filter.setAttribute("aria-pressed", String(updatesOnly));
+  let visible = 0;
+  const rows = content.querySelectorAll<HTMLElement>("[data-mod-name]");
+  for (const row of rows) {
+    const badge = row.querySelector<HTMLElement>(".mod-freshness");
+    if (!badge) continue;
+    const name = row.dataset.modName!;
+    let status: ModStatus = ready ? ready[name] ?? "unknown" : "checking";
+    if (status === "current" && store.modMeta[name]?.compatible === false) status = "unknown";
+    badge.dataset.status = status;
+    badge.dataset.tooltip = modHints[status];
+    badge.setAttribute("aria-label", modHints[status]);
+    badge.textContent = status === "update" ? "Доступно обновление" : "";
+    row.hidden = updatesOnly && !!ready && status !== "update";
+    if (!row.hidden) visible++;
+  }
+  const list = content.querySelector("#pack-drop-zone .item-list");
+  if (list) {
+    const empty = list.querySelector<HTMLElement>(".mod-filter-empty") || document.createElement("small");
+    empty.className = "mod-filter-empty";
+    empty.textContent = "Обновлений по этому фильтру нет.";
+    empty.hidden = visible > 0 || !updatesOnly;
+    if (!empty.isConnected) list.append(empty);
+  }
+}
+
+async function refreshModStatuses(packId: string) {
+  const revision = ++modCheckRevision;
+  try {
+    const result = await call("checkUpdates", {automatic:true, packId});
+    if (revision !== modCheckRevision || checkedPack !== packId) return;
+    modStatuses = result.statuses;
+  } catch {
+    if (revision !== modCheckRevision || checkedPack !== packId) return;
+    modStatuses = Object.fromEntries(store.items.map(name => [name, "failed"]));
+  }
+  if (store.page === "Boxes" && currentPack()?.id === packId) displayModStatuses();
+}
+
 let renderRevision = 0;
 let heroFadeTimer = 0;
 let screenshotRequest = 0;
@@ -1501,6 +1582,12 @@ async function render(refreshState = true) {
   const pack = currentPack();
   const packTabKey = page === "Boxes" && pack && store.packView === "detail" ? pack.id + ":" + tab : "";
   const loadingPackTab = !!packTabKey && packTabKey !== loadedPackTab;
+  if (!packTabKey || tab !== "mods" || checkedPack !== pack?.id) {
+    modCheckRevision++;
+    checkedPack = "";
+    modStatuses = undefined;
+    updatesOnly = false;
+  }
   if (loadingPackTab) {
     store.items = [];
     store.worlds = [];
@@ -1527,6 +1614,10 @@ async function render(refreshState = true) {
         if (revision !== renderRevision) return;
         store.modMeta = (meta as Record<string, ModFileMeta>) || {};
         store.hasRollback = rollback;
+        if (pack.loader !== "vanilla" && items.length) {
+          checkedPack = pack.id;
+          void refreshModStatuses(pack.id);
+        }
       }
     }
     loadedPackTab = packTabKey;
@@ -1634,6 +1725,11 @@ function paintPage(loadingPackTab = false) {
     disposeSkinViewer();
     root = document.createElement("div");
     root.className = "page-enter";
+    if (st.motion && !st.lowSpec && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const enteringPage = root;
+      enteringPage.classList.add("arriving");
+      window.setTimeout(() => enteringPage.classList.remove("arriving"), 430);
+    }
     root.dataset.page = store.page;
     root.innerHTML = html;
     if (useRegions) rememberRegions(root);
@@ -1647,6 +1743,7 @@ function paintPage(loadingPackTab = false) {
     if (store.page === "Shirt") disposeSkinViewer();
     root.innerHTML = html;
   }
+  if (store.page === "Boxes" && store.packTab === "mods") displayModStatuses();
   if (markAnchor && (!markAnchor.isConnected || [...marked].some(row=>!row.isConnected))) resetSelection();
   if (store.page === "Compass") loadCatalog();
   if (store.page === "House" || store.page === "Boxes") updateSampledPackAccents(content);
@@ -1743,7 +1840,7 @@ function launchGame(packId: string | undefined, world?: string) {
       if (!(error instanceof ShownCrashError)) notify(humanizeError(error), "error");
     } finally {
       store.launchingPackId = "";
-      store.lastProgress = {text:""};
+      if (!store.queue.some(q => q.status === "running")) store.lastProgress = {text:""};
       if (!store.working) await run(render);
       syncHomePlayButton();
     }
@@ -3696,14 +3793,31 @@ async function act(code: string) {
     }
     case "checkModUpdates": {
       const isCurrent = modalRequestIsCurrent();
-      const updates: any[] = await call("checkUpdates");
+      const result = await call("checkUpdates", {packId:currentPack()?.id});
       if (!isCurrent()) return;
+      modCheckRevision++;
+      modStatuses = result.statuses;
+      displayModStatuses();
+      const updates: any[] = result.updates;
+      const summary = [
+        "Проверено модов: " + result.checked + " из " + result.total,
+        result.total > result.checked + result.failed ? "Не распознано: " + (result.total - result.checked - result.failed) : "",
+        result.failed ? "Не удалось проверить: " + result.failed + ". Повторите позже." : "",
+      ].filter(Boolean).join(" · ");
       if (!updates.length) {
-        notify("Все управляемые моды актуальны", "success");
+        if (!result.total) return notify("В папке mods нет модов.", "info");
+        notify(summary + (result.checked ? " Обновлений для проверенных модов нет." : ""),
+               result.total === result.checked ? "success" : "info");
         return;
       }
       modal.innerHTML = `<div class="stack">
         <h2>Обновления модов (${updates.length})</h2>
+        <section id="mod-progress" hidden>
+          <strong></strong><span class="mod-file"></span>
+          <div class="bar" role="progressbar" aria-label="Загрузка файла"><span></span></div>
+          <small></small>
+        </section>
+        <small>${esc(summary)}</small>
         <p>Перед обновлением сохранится снимок для быстрого отката.</p>
         <div class="item-list">
           ${updates
@@ -3726,12 +3840,36 @@ async function act(code: string) {
       return;
     }
     case "applyModUpdates": {
+      if (store.state.playing) return notify("Закройте Minecraft перед обновлением модов.", "info");
       const all = (modal as any)._updates || [];
       const selected = $$<HTMLInputElement>(".upd-pick:checked").map(
         (el) => all[Number(el.value)],
       );
-      message = await call("updateMods", selected);
-      modal.close();
+      if (!selected.length) throw new Error("Выберите моды для обновления");
+      const panel = modal.querySelector<HTMLElement>("#mod-progress")!;
+      const closeLabel = modal.querySelector<HTMLElement>('[data-cmd="cancel"] span')!;
+      const picks = $$<HTMLInputElement>(".upd-pick");
+      const list = modal.querySelector<HTMLElement>(".item-list")!;
+      const error = modal.querySelector<HTMLElement>("#error")!;
+      error.textContent = "";
+      updatingMods = true;
+      try {
+        list.hidden = true;
+        closeLabel.textContent = "Скрыть";
+        picks.forEach(el => el.disabled = true);
+        showModProgress({text:"Подготовка обновления…"});
+        message = await call("updateMods", selected);
+        if (message && panel.isConnected && modal.open) modal.close();
+      } finally {
+        updatingMods = false;
+        panel.hidden = true;
+        panel.querySelector("strong")!.textContent = "";
+        list.hidden = false;
+        closeLabel.textContent = "Отмена";
+        picks.forEach(el => el.disabled = false);
+        store.lastProgress = {text:""};
+        syncVisibleDownloadProgress();
+      }
       break;
     }
     case "trash":
@@ -3857,6 +3995,7 @@ async function act(code: string) {
     case "setAccentMode": return updateSettings({accentMode:arg}, true);
     case "accent": return updateSettings({color:arg});
     case "setTheme": return updateSettings({theme:arg},true);
+    case "setScale": return updateSettings({uiScale:Number(arg)},true);
     case "setDensity": return updateSettings({density:arg},true);
     case "setFont": return updateSettings({fontStyle:arg},true);
     case "setMemoryMode": return updateSettings({memoryMode:arg},true);
@@ -3874,7 +4013,7 @@ async function act(code: string) {
     case "reset":
       return updateSettings({
         theme: "night", color: defaults.color, accentMode: defaults.accentMode, accentEnd: defaults.accentEnd, adaptiveGlow:true, density:"default",
-        fontStyle:"sans", motion:true, lowSpec:false, bgOpacity:0.24, backupLimit:10,
+        fontStyle:"sans", uiScale:0, motion:true, lowSpec:false, bgOpacity:0.24, backupLimit:10,
       },true);
     case "pickDefaultJava": {
       const path = await call("pickJava");
@@ -3971,6 +4110,38 @@ async function act(code: string) {
       message = await call("wardrobeAddByNick", { nick: val("wardrobe-nick") });
       modal.close();
       break;
+    case "gameSkinDialog": {
+      const user = currentUser();
+      if (!user) throw new Error("Сначала выберите профиль в разделе «Аккаунты».");
+      const target = currentPack() || store.state.packs[0];
+      modal.innerHTML = `<div class="stack">
+        <h2>Скины в игре</h2>
+        <small>Для локальных профилей и Ely.by. На обоих компьютерах нужна сборка с CustomSkinLoader. Лаунчер предложит установить мод.</small>
+        ${target ? packSelect("game-skin-target",target.id,"Сборка",true) : "<small>Создайте сборку с загрузчиком модов.</small>"}
+        ${target ? Button({cmd:"gameSkinAction:enable",label:"Включить в сборке",variant:"primary"}) : ""}
+        <h3>Мой скин · ${esc(user.name)}</h3>
+        <small>Наденьте скин из гардероба. При запуске игры используется профиль выбранной сборки. Чтобы друг видел этот скин, передайте ему PNG и свой ник.</small>
+        ${Button({cmd:"gameSkinAction:share",label:"Сохранить PNG для друга",ico:"Download"})}
+        ${target ? `<h3>Скин друга</h3>
+        <small>Введите игровой ник друга и выберите его PNG или загрузите публичный скин с Ely.by. Скин сохранится в этой сборке.</small>
+        <input class="ui-input" id="game-skin-nick" placeholder="Игровой ник друга" maxlength="16" aria-label="Ник друга">
+        <div class="row">${Button({cmd:"gameSkinAction:friend",label:"Выбрать PNG"})}
+        ${Button({cmd:"gameSkinAction:ely",label:"Загрузить с Ely.by"})}</div>` : ""}
+        <small id="error" class="danger"></small>
+        ${Button({cmd:"cancel",label:"Закрыть"})}
+      </div>`;
+      showWindowDialog(modal);
+      return;
+    }
+    case "gameSkinAction": {
+      const panel = modal.firstElementChild;
+      modal.querySelector("#error")?.replaceChildren();
+      message = await call("gameSkin", {mode:arg,packId:val("game-skin-target"),nick:val("game-skin-nick")});
+      if (!message) return;
+      if (modal.firstElementChild === panel) modal.close();
+      notify(message,"success");
+      return;
+    }
     case "wearWardrobe":
       message = await call("wardrobeWear", { id: arg });
       break;
@@ -4110,6 +4281,7 @@ api.progress((payload: LiveProgress | string) => {
     return;
   }
   store.lastProgress = typeof payload === "string" ? { text: payload } : payload;
+  if (updatingMods) showModProgress(store.lastProgress);
   updateTitlebarProgress();
   syncVisibleDownloadProgress();
   syncHomePlayButton();
@@ -4120,6 +4292,11 @@ const notifiedQueueIds = new Set<string>();
 api.queue((itemsList: QueueItem[]) => {
   store.queue = itemsList || [];
   for (const q of store.queue) {
+    if (q.status === "running") notifiedQueueIds.delete(q.id);
+    if (q.status === "error" && q.error && !notifiedQueueIds.has(q.id)) {
+      notifiedQueueIds.add(q.id);
+      notify(q.error, "error");
+    }
     if (q.status === "done" && q.message && !notifiedQueueIds.has(q.id)) {
       notifiedQueueIds.add(q.id);
       notify(q.message, "success");
@@ -4319,6 +4496,11 @@ document.addEventListener("click", (e) => {
       .catch(error => notify(humanizeError(error),"error"));
     return;
   }
+  if (cmdId === "filterModUpdates") {
+    updatesOnly = !updatesOnly;
+    displayModStatuses();
+    return;
+  }
   if (cmdId === "cancelOp") {
     if (authWaiting && modal.open) modal.close();
     notify("Отмена загрузки…", "info");
@@ -4446,7 +4628,7 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (["nav", "dir", "cat", "type", "prev", "next", "toggleFavFilter", "featPick",
-    "accent","setTheme","setDensity","setFont","setMemoryMode","setCloseAction","setLaunchAction",
+    "accent","setTheme","setScale","setDensity","setFont","setMemoryMode","setCloseAction","setLaunchAction",
     "setRamPreset","reset","account","switchAccount","choose"].includes(cName)) {
     void act(cmdId).catch(error => notify(error.message, "error"));
     return;

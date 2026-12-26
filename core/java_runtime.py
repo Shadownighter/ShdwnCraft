@@ -5,6 +5,7 @@ import platform
 import re
 import shutil
 import subprocess
+import time
 import tempfile
 import zipfile
 from pathlib import Path
@@ -62,7 +63,7 @@ def java_security_flags(java, version, vendor):
     return flags
 
 
-def download_temurin(url, checksum, destination):
+def download_temurin(url, checksum, destination, progress, feature):
     digest = hashlib.sha256()
     for _ in range(5):
         endpoint = urlsplit(url)
@@ -75,12 +76,24 @@ def download_temurin(url, checksum, destination):
                 url = urljoin(url, response.headers["Location"])
                 continue
             response.raise_for_status()
+            size = response.headers.get("Content-Length", "")
+            total = int(size) if size.isdigit() and not response.headers.get("Content-Encoding") else 0
+            started = last = time.monotonic()
             with destination.open("xb") as out:
                 for chunk in response.iter_content(131072):
                     if out.tell() + len(chunk) > 512 * 1024**2:
                         raise ValueError("Архив Java превышает лимит.")
                     out.write(chunk)
                     digest.update(chunk)
+                    done = out.tell()
+                    now = time.monotonic()
+                    if now - last >= 0.18 or done == total:
+                        last = now
+                        speed = int(done / max(0.05, now - started))
+                        progress(f"Загрузка Java {feature}…", stage="java", unit="bytes",
+                                 current=done, total=total or None, speed=speed,
+                                 percent=round(100 * done / total, 1) if total else None,
+                                 eta=int((total - done) / speed) if total and speed else None)
             break
     if digest.hexdigest() != checksum:
         raise ValueError("Контрольная сумма Java не совпала.")
@@ -117,7 +130,7 @@ def secure_java(required, root, progress):
     with tempfile.TemporaryDirectory(prefix=".temurin-", dir=home.parent) as directory:
         stage = Path(directory)
         archive_path = stage / "runtime.zip"
-        download_temurin(package["link"], checksum, archive_path)
+        download_temurin(package["link"], checksum, archive_path, progress, feature)
         progress("Распаковка Java…", stage="java")
         runtime = stage / "runtime"
         runtime.mkdir()

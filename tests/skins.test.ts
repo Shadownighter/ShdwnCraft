@@ -1,3 +1,7 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { enableGameSkins, gameSkinsEnabled, putGameSkin } from "../src/game-skins";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -119,4 +123,27 @@ test("uvToSkinPixel maps UV coordinates into exact clamped 64x64 face bounds", (
     x: 12,
     y: 10,
   });
+});
+
+test("Скины двух игроков доступны по нику в одной сборке, настройки мода сохраняются", () => {
+  const base = mkdtempSync(join(tmpdir(), "shd-skins-"));
+  try {
+    assert.equal(gameSkinsEnabled(base), false);
+    enableGameSkins(base);
+    const root = join(base, "CustomSkinLoader");
+    const config = join(root, "CustomSkinLoader.json");
+    writeFileSync(config, "existing");
+    enableGameSkins(base);
+    assert.equal(gameSkinsEnabled(base), true);
+    assert.equal(readFileSync(config,"utf8"), "existing");
+    const source = JSON.parse(readFileSync(join(root,"ExtraList","ShdwnCraft.json"), "utf8"));
+    for (const name of ["Player_1","Friend"]) {
+      putGameSkin(base, name, TINY_PNG);
+      assert.deepEqual(readFileSync(join(root, source.skin.replace("{USERNAME}",name))), TINY_PNG);
+    }
+    assert.throws(() => putGameSkin(base, "../bad", TINY_PNG));
+    assert.throws(() => putGameSkin(base, "CON", TINY_PNG));
+  } finally {
+    rmSync(base, {recursive:true,force:true});
+  }
 });

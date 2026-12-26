@@ -64,12 +64,13 @@ export type Pack = {
   accountId?: string;
 };
 
-export type ProfileTheme = {style: string; color: string; cover: boolean; dynamic: boolean};
+export type ProfileTheme = {style: string; color: string; end?: string; cover: boolean; dynamic: boolean};
 export function readProfileTheme(value: unknown): ProfileTheme | undefined {
   if (!value || typeof value !== "object") return;
   const t = value as ProfileTheme;
   if (!["gradient","solid","skin"].includes(t.style) || typeof t.color !== "string" || !/^#[a-f0-9]{6}$/i.test(t.color)) return;
-  return {style:t.style,color:t.color,cover:t.cover===true,dynamic:t.dynamic===true};
+  const end = typeof t.end === "string" && /^#[a-f0-9]{6}$/i.test(t.end) ? t.end : undefined;
+  return {style:t.style,color:t.color,...(end ? {end} : {}),cover:t.cover===true,dynamic:t.dynamic===true};
 }
 
 export type User = {
@@ -106,6 +107,7 @@ export type State = VersionFilters & {
   color: string;
   accentMode: "solid" | "gradient" | "skin";
   accentEnd: string;
+  uiScale?: number;
   motion: boolean;
   theme?: ThemeId;
   lowSpec?: boolean;
@@ -135,6 +137,7 @@ export const defaults: State = {
   color: "#9d7bff",
   accentMode: "solid",
   accentEnd: "#2dd4bf",
+  uiScale: 0,
   motion: true,
   theme: "night",
   lowSpec: false,
@@ -377,6 +380,7 @@ export function normalizeState(raw: Record<string, unknown>): State {
     accentMode: raw.accentMode === "gradient" || raw.accentMode === "skin" ? raw.accentMode : "solid",
     accentEnd: typeof raw.accentEnd === "string" && /^#[a-f0-9]{6}$/i.test(raw.accentEnd)
       ? raw.accentEnd : defaults.accentEnd,
+    uiScale: [100, 110, 125, 150, 175, 200].includes(Number(raw.uiScale)) ? Number(raw.uiScale) : 0,
     motion: raw.motion === undefined ? true : !!raw.motion,
     theme,
     lowSpec: !!raw.lowSpec,
