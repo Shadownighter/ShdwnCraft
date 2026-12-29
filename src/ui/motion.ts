@@ -13,6 +13,7 @@ const tabPrevRects = new Map<string, { left: number; width: number }>();
 export function initCursorSpotlight(): void {
   if (spotlightWired) return;
   spotlightWired = true;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let raf = 0;
   let lastX = 0;
   let lastY = 0;
@@ -20,13 +21,14 @@ export function initCursorSpotlight(): void {
   document.addEventListener(
     "pointermove",
     (e) => {
-      if (document.body.classList.contains("low-spec")) return;
+      if (document.body.matches(".low-spec,.still,.hidden-window,.game-active") ||
+          reduced.matches) return;
       lastX = e.clientX;
       lastY = e.clientY;
       if (raf) return;
       raf = window.requestAnimationFrame(() => {
         raf = 0;
-        const cards = document.querySelectorAll<HTMLElement>(".spotlight");
+        const cards = document.querySelectorAll<HTMLElement>('.spotlight, .play-btn[data-cmd="play"]:enabled');
         for (const card of cards) {
           const r = card.getBoundingClientRect();
           if (

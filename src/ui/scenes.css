@@ -1,0 +1,91 @@
+/* Панорама занимает только свободную часть существующей строки. */
+.home-overview > .split > h3 { padding-right:0 }
+.home-overview > .split > h3::before, .home-overview > .split > h3::after { content:none }
+.pass {
+  flex:1 1 0; min-width:0; align-self:stretch; position:relative; pointer-events:none;
+  margin:-6px 0; overflow:hidden; isolation:isolate; container-type:size;
+  mix-blend-mode:lighten;
+  mask-image:linear-gradient(90deg,transparent,black 9% 91%,transparent),
+    linear-gradient(transparent,black 10% 89%,transparent);
+  mask-composite:intersect;
+}
+@media (max-height:760px) { .pass { margin-block:-4px } }
+.pass-ridge, .pass-light, .pass-fog, .pass-forest, .valley-light {
+  content:""; position:absolute; inset:0; pointer-events:none;
+}
+/* Ограничиваем пропорции всех планов одной рамкой, не двигая заголовок и кнопку. */
+.pass-ridge, .pass-light, .pass-fog, .pass-forest {
+  width:min(100%, 1900cqh); height:min(100%, 10cqw);
+  margin:auto;
+}
+.pass-ridge {
+  background:url("./pass-ridge.svg") center / 100% 100% no-repeat;
+}
+.pass-fog {
+  opacity:.55;
+  background:radial-gradient(ellipse 23% 15% at 34% 70%,#b8e3ff91,transparent),
+    radial-gradient(ellipse 32% 11% at 59% 81%,#94ccf580,transparent),
+    radial-gradient(ellipse 14% 10% at 73% 63%,#c8e7ff66,transparent);
+}
+.pass-light {
+  opacity:.56;
+  background:radial-gradient(ellipse 12% 30% at 49% 31%,#efd6ff63,transparent),
+    radial-gradient(ellipse 27% 45% at 49% 43%,#ba8dda30,transparent);
+}
+.valley-light {
+  background:radial-gradient(ellipse 29% 55% at 73% 31%,#ffdeaaa8,transparent),
+    linear-gradient(118deg,transparent 55%,#ffe1b533 62%,transparent 68%);
+}
+.hero-dock .hero-cancel-btn[hidden] {display:none}
+.hero-dock .play-btn[data-cmd=play] {isolation:isolate; transition:background-color .22s,scale .18s,opacity .2s}
+.play-btn .launch-fill, .play-btn .launch-shine {position:absolute;inset:0;pointer-events:none;z-index:-1}
+.play-btn .launch-fill {transform-origin:left;background:var(--accent-fill);transition:transform .18s,opacity .18s;opacity:0}
+.play-btn .launch-shine {background:radial-gradient(80px circle at var(--mx,50%) var(--my,50%),#fff5,transparent); opacity:0;transition:opacity .2s}
+.hero-dock .play-btn.is-loading {background:color-mix(in srgb,var(--a) 24%,#c0c8df);color:#071425;opacity:1;font-size:14px}
+.hero-dock .play-btn.is-loading .launch-fill {opacity:.85}
+.hero-dock .play-btn.is-loading .launch-fill::after {content:"";position:absolute;inset:0;background:#ffffff42}
+.hero-dock .play-label,.home-hero-top .hero-glass-pill > span:last-child {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.home-hero-top > span.hero-glass-pill {max-width:60%}
+@media (prefers-reduced-motion:no-preference) {
+  body:not(.still,.low-spec,.game-active) .play-btn:hover:enabled .launch-shine {opacity:1}
+  body:not(.still,.low-spec) .play-btn:active:enabled {scale:.99}
+}
+body.hidden-window *, body.hidden-window *::after, body.hidden-window *::before,
+body.game-active :is(#ambient-glow,.skin-sparks i,.profile-summary.flow,.head3d-img),
+body.game-active :is(.profile-summary.flow,.player-online)::before {animation-play-state:paused!important}
+body.game-active .skin-sparks { visibility:hidden }
+.model-box.scene-paused .skin-sparks i, body.window-inactive .skin-sparks i,
+body:has(dialog[open]) .skin-sparks i { animation-play-state:paused!important }
+.icon-flight {position:fixed;pointer-events:none;z-index:9999;display:grid;place-items:center}
+.icon-flight > * {width:100%!important;height:100%!important;object-fit:contain;border-radius:18%}
+[data-page-region=pack-summary] .ui-card:has(.arrival-light) {overflow:hidden}
+.ui-card > .arrival-light {
+  position:absolute;pointer-events:none;width:174px;height:174px;margin:-87px;
+  border-radius:50%;border:1px solid color-mix(in srgb,var(--a) 23%,transparent);
+  background:radial-gradient(closest-side,transparent 25%,color-mix(in srgb,var(--a) 33%,transparent) 43%,transparent 100%);
+}
+
+.cover-probe {position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;contain:strict}
+.cover-probe *, .cover-probe *::before, .cover-probe *::after {animation:none!important}
+.lightbox-stage {position:relative}
+.shot-card .shot-thumb.trying-cover img {transform:none;object-fit:contain;transition:none}
+.cover-preview {position:absolute;overflow:hidden;pointer-events:none;opacity:1;transition:opacity .18s; border-radius:inherit}
+.cover-preview.leaving {opacity:0}
+.shot-thumb.trying-cover .cover-preview { border-radius:0 }
+@starting-style { .cover-preview {opacity:0} }
+.cover-frame {position:absolute;box-shadow:0 0 0 100vmax #060915b8,inset 0 0 0 1px #d9f7ffcf}
+.cover-caption {position:absolute;bottom:5%;left:4%;max-width:92%;padding:4px 7px;border-radius:5px;
+  text-overflow:ellipsis;overflow:hidden;white-space:nowrap;color:white;font-size:12px;background:#060b16cc}
+body:is(.low-spec,.still) :is(.launch-fill,.cover-preview,.launch-shine) {transition:none}
+@media (prefers-reduced-motion:reduce) {
+  .launch-fill,.cover-preview,.launch-shine {transition:none}
+}
+.ui-toast .grow { min-width:0;overflow-wrap:anywhere }
+.ui-toast .toast-action {
+  color:color-mix(in srgb,var(--a),white 48%);flex:none;
+  padding:4px 6px; border-radius:5px;transition:background-color .16s, transform .16s;
+}
+.ui-toast .toast-action:hover {background:var(--surface-hover)}
+.ui-toast .toast-action:active {transform:scale(.97)}
+.ui-toast .toast-action:disabled {opacity:.55;cursor:default}
+.ui-toast.is-leaving button {pointer-events:none}

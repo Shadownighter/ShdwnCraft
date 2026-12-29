@@ -4,6 +4,9 @@ import { isRendererCommand } from "./ipc-commands";
 export type TraySyncPayload = {
   theme: string;
   color: string;
+  accentEnd?: string;
+  accentSkin?: string;
+  still?: boolean;
   glowColor: string;
   version: string;
   status: "ready" | "playing" | "busy";

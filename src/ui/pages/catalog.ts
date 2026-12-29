@@ -1,3 +1,4 @@
+import { installedFeature, featureBadge, projectKey } from "../featured";
 import { canonical, labels } from "../catalog-sources";
 import { remoteImageUrl } from "../description";
 import { getCompatibilityReason } from "../../catalog-compatibility";
@@ -30,48 +31,65 @@ function monogram(name: unknown): string {
   return (words[0]?.slice(0, 2) || "SC").toUpperCase();
 }
 
-export function renderCatalogHero(loading: boolean): string {
-  const feat = store.featured[store.featuredIndex] || store.featured[0];
+export function renderCatalogHero(loading: boolean, paused = false, category = "", hidden = false): string {
+  const feat = store.featured[store.featuredIndex];
+  const restore = hidden && !loading ? '<button class="feat-restore" data-cmd="featRestore">Вернуть скрытые сборки</button>' : "";
   let heroHtml = "";
   if (feat) {
+    const pack = installedFeature(feat,store.state.packs);
+    const favorite = store.state.favoriteProjects?.some(k => canonical(k) === projectKey(feat));
+    const badge = featureBadge(feat,CATEGORIES.find(c=>category && c.id===category)?.label || "");
+    const updated = Date.parse(feat.updated);
+    const count = new Intl.NumberFormat("ru", {notation:"compact",maximumFractionDigits:1}).format(feat.count || 0);
+    const many = store.featured.length > 1;
+    const pauseLabel = paused ? "Продолжить автосмену" : "Приостановить автосмену";
     const cover = remoteImageUrl(feat.gallery) || remoteImageUrl(feat.image);
     const isBlur = !feat.gallery && !!feat.image;
     const mcVer = feat.latestVersion || "";
     const lds = (feat.loaders || []).map(loaderLabel).slice(0, 2).join(" · ");
-    heroHtml = `<section class="cat-hero">
+    heroHtml = `<section class="cat-hero" aria-label="Витрина сборок">
+      <div class="feat-tools">${restore}
+        <button class="proj-heart ${favorite ? "is-fav" : ""}" data-cmd="favProj:${esc(feat.source)}:${esc(feat.key)}" aria-pressed="${!!favorite}" aria-label="Избранное" title="${favorite ? "Убрать из избранного" : "В избранное"}">${icon("Heart",16)}</button>
+        <button data-cmd="featHide" title="Скрыть эту рекомендацию" aria-label="Скрыть эту рекомендацию">${icon("EyeOff",16)}</button>
+        ${many ? `<button data-cmd="featPause" aria-pressed="${paused}" title="${pauseLabel}" aria-label="${pauseLabel}">${icon(paused ? "Play" : "Pause",16)}</button>` : ""}
+      </div>
       ${cover ? `<img referrerpolicy="no-referrer" class="cat-hero-bg ${isBlur ? "is-blur" : ""}" src="${esc(cover)}" alt="">` : ""}
       <div class="cat-hero-inner">
         <div class="cat-hero-info">
           <div class="row" style="gap:6px">
-            <span class="tag is-accent">Популярная сборка</span>
+            <span class="tag is-accent">${esc(badge)}</span>${labels(feat)}
             ${mcVer ? `<span class="tag">${esc(mcVer)}</span>` : ""}
             ${lds ? `<span class="tag">${esc(lds)}</span>` : ""}
           </div>
-          <h2>${esc(feat.name)}</h2>
-          <p class="cut-2">${esc(feat.desc)}</p>
+          <h2 title="${esc(feat.name)}">${esc(feat.name)}</h2>
+          <p class="cut-2">${esc(feat.descRu || feat.desc)}</p>
+          <small class="feat-stats">${icon("Download",13)} ${count}${Number.isFinite(updated) ? " · Обновлено " + new Date(updated).toLocaleDateString("ru-RU") : ""}</small>
           <div class="row" style="margin-top:6px">
             ${Button({ cmd: `featInfo:${store.featuredIndex}`, label: "Подробнее", ico: "Info" })}
-            ${Button({ cmd: `featInstall:${store.featuredIndex}`, label: "Установить", ico: "Download", variant: "primary" })}
+            ${pack ? Button({cmd: `quickPlay:${pack.id}`, label:"Играть", ico:"Play", variant:"primary"}) : Button({ cmd: `featInstall:${store.featuredIndex}`, label: "Установить", ico: "Download", variant: "primary" })}
           </div>
         </div>
         <div class="cat-hero-thumbs">
+          ${many ? `<button class="feat-arrow" data-cmd="featStep:-1" aria-label="Предыдущая сборка">${icon("ChevronLeft",16)}</button>` : ""}
           ${store.featured
             .slice(0, 8)
             .map((item, idx) => {
               const src =
                 remoteImageUrl(item.image) || remoteImageUrl(item.gallery);
-              return `<button type="button" data-cmd="featPick:${idx}" class="cat-thumb-btn ${idx === store.featuredIndex ? "is-active" : ""}" title="${esc(item.name)}">
+              return `<button type="button" data-cmd="featPick:${idx}" aria-label="${esc(item.name)}" aria-current="${idx === store.featuredIndex}" class="cat-thumb-btn ${idx === store.featuredIndex ? "is-active" : ""}" title="${esc(item.name)}">
                 <span class="cat-thumb-fallback">${esc(monogram(item.name))}</span>
                 ${src ? `<img referrerpolicy="no-referrer" class="fallback-img" src="${esc(src)}" alt="">` : ""}
               </button>`;
             })
             .join("")}
+          ${many ? `<button class="feat-arrow" data-cmd="featStep:1" aria-label="Следующая сборка">${icon("ChevronRight",16)}</button>` : ""}
         </div>
       </div>
+      ${many ? '<div class="feat-clock"></div>' : ""}
     </section>`;
   }
 
-  return heroHtml || (loading ? '<div class="cat-hero catalog-skeleton" aria-label="Загружаем подборку"></div>' : "");
+  return heroHtml || restore || (loading ? '<div class="cat-hero catalog-skeleton" aria-label="Загружаем подборку"></div>' : "");
 }
 
 export function renderCatalog(): string {

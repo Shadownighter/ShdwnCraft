@@ -9,7 +9,7 @@ import {
 import { icon } from "../icons";
 import { ACCENT_SWATCHES, presets, gradient, matchPreset } from "../palette";
 import { store } from "../store";
-import { ramLimit } from "../../settings";
+import { defaults, ramLimit } from "../../settings";
 import type { UpdateState } from "../../main";
 import { versionFilterKeys, versionFilterLabels } from "../../minecraft-versions";
 
@@ -20,7 +20,7 @@ const THEME_CARDS: {
   surface: string;
   accent: string;
 }[] = [
-  { id: "night", label: "Полночь", bg: "#090b12", surface: "#141826", accent: "#9d7bff" },
+  { id: "night", label: "Полночь", bg: "#080d15", surface: "#151e2c", accent: defaults.color },
   { id: "obsidian", label: "Обсидиан", bg: "#050509", surface: "#11101d", accent: "#68f0ff" },
   { id: "graphite", label: "Графит", bg: "#121215", surface: "#202025", accent: "#d5d7e6" },
   { id: "charcoal", label: "Уголь", bg: "#0e0e11", surface: "#1d1d22", accent: "#f4be6a" },
@@ -83,7 +83,7 @@ export function renderSettings(update: UpdateState): string {
       <div class="theme-grid">
         ${THEME_CARDS.map(
           (t) => `<button type="button" data-cmd="setTheme:${t.id}" class="theme-swatch ${curTheme === t.id ? "is-active" : ""}">
-            <span class="theme-mini" style="background:${t.bg}">
+            <span class="theme-mini" style="background:${t.bg};--sample-tone:${t.accent}">
               <span class="theme-mini-bar" style="background:${t.surface}"></span>
               <span class="theme-mini-dot" style="background:${t.accent}"></span>
             </span>
@@ -113,7 +113,7 @@ export function renderSettings(update: UpdateState): string {
             : st.accentMode === "gradient" ? `
             <label>Начало <input id="set-color" type="color" value="${esc(st.color)}" class="color-picker-btn auto-setting"></label>
             <label>Конец <input id="set-accentEnd" type="color" value="${esc(st.accentEnd)}" class="color-picker-btn auto-setting"></label>` : `
-          ${ACCENT_SWATCHES.map(
+          ${[defaults.color, ...ACCENT_SWATCHES].map(
             (hex) =>
               `<button type="button" data-cmd="accent:${hex}" class="color-dot ${st.color.toLowerCase() === hex ? "is-active" : ""}" style="background:${hex}" title="${hex}"></button>`,
           ).join("")}
@@ -265,7 +265,7 @@ export function renderSettings(update: UpdateState): string {
         }</small>
         <div class="row" style="gap:6px;flex-shrink:0">
           ${Button({ cmd: "storageInfo", label: "Проверить", ico: "HardDrive", variant: "ghost" })}
-          ${Button({ cmd: "cleanCache", label: "Очистить", ico: "Trash2", variant: "ghost" })}
+          ${Button({ cmd: "cleanCache", label: "Очистить кэш", ico: "Trash2", variant: "ghost" })}
         </div>
       </div>
     </div>

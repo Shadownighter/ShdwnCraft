@@ -8,7 +8,7 @@ from archive_security import archive_target, checked_zip_entries
 
 MR = "https://api.modrinth.com/v2/"
 CF = "https://shdwncraft-curseforge.fxcxgj2023.workers.dev/v1/"
-UA = "Shadownighter/ShdwnCraft/1.2.0 (personal desktop launcher)"
+UA = "Shadownighter/ShdwnCraft/1.3.0 (personal desktop launcher)"
 FOLDERS = {"mod": "mods", "resourcepack": "resourcepacks", "shader": "shaderpacks"}
 CLASSES = {"mod": 6, "modpack": 4471, "resourcepack": 12, "shader": 6552}
 LOADERS = {"vanilla": 0, "forge": 1, "fabric": 4, "quilt": 5, "neoforge": 6}
@@ -479,39 +479,28 @@ def find_pack_covers(name):
     return list(dict.fromkeys(row["gallery"] for row in matches if row.get("gallery")))
 
 
-def featured_modpacks():
-    rows = api(
-        "search",
-        dict(
-            query="",
-            facets=json.dumps([["project_type:modpack"]]),
-            index="downloads",
-            limit=12,
-            offset=0,
-        ),
-    )["hits"]
-    items = []
-    for x in rows:
-        vers = [v for v in (x.get("versions") or []) if isinstance(v, str)]
-        items.append(
-            dict(
-                key=x["project_id"],
-                name=x["title"],
-                desc=x["description"],
-                image=x.get("icon_url") or "",
-                gallery=x.get("featured_gallery") or ((x.get("gallery") or [""])[0]),
-                count=x["downloads"],
-                updated=x.get("date_modified", ""),
-                author=x.get("author", ""),
-                categories=(x.get("categories") or [])[:3],
-                latestVersion=vers[-1] if vers else "",
-                loaders=[c for c in (x.get("categories") or []) if c in LOADERS],
-                source="mr",
-            )
-        )
-    with_art = [i for i in items if i["gallery"]]
-    without_art = [i for i in items if not i["gallery"]]
-    return (with_art + without_art)[:8]
+def featured_modpacks(source="all"):
+    from concurrent.futures import ThreadPoolExecutor
+    from itertools import zip_longest
+    # Подборки независимы: сбой одной площадки не скрывает остальные.
+    groups = [("mr", "downloads", ""), ("cf", "downloads", ""),
+              ("mr", "downloads", "optimization"), ("cf", "updated", ""),
+              ("mr", "newest", "")]
+    if source in ("cf", "mr"):
+        groups = [(source, sort, cat) for sort, cat in [
+            ("downloads", ""), ("downloads", "optimization"), ("updated", ""), ("newest", "")]]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        jobs = [pool.submit(search, dict(source=src, type="modpack", query="", sort=sort,
+                                        category=cat, coverOnly=True), quick=True)
+                for src, sort, cat in groups]
+        lists = []
+        for job in jobs:
+            try:
+                rows = job.result()
+                lists.append([row for row in rows if row.get("gallery")])
+            except (Problem, requests.RequestException, ValueError, KeyError, TypeError):
+                continue
+    return [row for group in zip_longest(*lists) for row in group if row][:32]
 
 
 class ManualDownloadOnly(Problem):
@@ -2134,7 +2123,7 @@ def process(d):
     if cmd == "search":
         return search(d)
     if cmd == "featuredModpacks":
-        return featured_modpacks()
+        return featured_modpacks(d.get("source", "all"))
     if cmd == "projectDetails":
         return project_details(d, base / (p.get("dir") or p["id"]) if p else base)
     if cmd == "projectInfo":

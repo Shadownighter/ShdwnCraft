@@ -7,6 +7,20 @@ import engine, catalog
 
 
 class Integrations(unittest.TestCase):
+    def test_featured_respects_source_and_survives_provider_failure(self):
+        def fetch(d, quick):
+            self.assertEqual(d["type"], "modpack")
+            self.assertTrue(quick)
+            if d["source"] == "cf":
+                raise catalog.Problem("offline")
+            return [dict(source="mr", gallery="art", key=d["category"] or d["sort"])]
+        with patch.object(catalog, "search", side_effect=fetch) as request:
+            items = catalog.featured_modpacks()
+            self.assertEqual([i["key"] for i in items], ["downloads","optimization","newest"])
+            request.reset_mock()
+            catalog.featured_modpacks("mr")
+            self.assertTrue(all(c.args[0]["source"] == "mr" for c in request.call_args_list))
+
     def test_cover_matches_modpack_only_and_prefers_full_image(self):
         full = "https://media.forgecdn.net/attachments/1/2/art.png"
         def api(path, params, cf=False, quick=False):

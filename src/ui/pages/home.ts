@@ -130,11 +130,20 @@ export function homePlayState() {
   const id = currentPack()?.id;
   const playing = !!id && store.state.playing && store.state.playingPackId === id;
   const busy = !!id && !playing && store.launchingPackId === id;
-  const pct = store.lastProgress.percent;
-  const downloading = typeof pct === "number" && Number.isFinite(pct) && pct > 0;
+  const progress = store.launchProgress;
+  const pct = busy && progress.launchPackId === id && typeof progress.percent === "number" &&
+    Number.isFinite(progress.percent) && progress.percent >= 0 && progress.percent <= 100
+    ? Math.round(progress.percent) : null;
+  const stages: Record<string,string> = {
+    java: progress.text.includes("Распаковка") ? "Распаковка Java" : "Подготовка Java",
+    install: "Подготовка игры", loader: "Загрузчик", auth: "Авторизация",
+    launch: "Запуск…", backup: "Копия миров", download: "Загрузка…",
+  };
+  const stage = progress.launchPackId === id ? stages[progress.stage || ""] : "";
+  const shortStage = progress.launchPackId === id && progress.stage !== "launch" && progress.text.length <= 17 ? progress.text : "";
   const label = playing ? "Игра запущена" : !busy ? "Играть" :
-    downloading ? `Загрузка ${Math.min(100, Math.round(pct))}%` : "Запуск…";
-  return {busy, playing, label};
+    pct !== null ? `Загрузка ${pct}%` : shortStage || stage || "Подготовка…";
+  return {busy, playing, label, pct, locked: !!store.launchingPackId || !!store.state.playing};
 }
 
 export function renderHome(): string {
@@ -144,12 +153,8 @@ export function renderHome(): string {
   const boundUser = p?.accountId ? st.users.find((x) => x.id === p.accountId) : undefined;
   const effectiveUser = boundUser || u;
 
-  const {busy: isBusyLaunch, playing, label} = homePlayState();
+  const {busy: isBusyLaunch, label, locked, pct} = homePlayState();
   const allocated = Math.min(p?.ram || st.defaultRam || p?.recommended || 0, ramLimit(st.mb));
-  const pct =
-    typeof store.lastProgress.percent === "number"
-      ? Math.max(0, Math.min(100, store.lastProgress.percent))
-      : 0;
 
   let mainBtn = "";
   if (!p) {
@@ -169,10 +174,12 @@ export function renderHome(): string {
       extraClass: "play-btn",
     });
   } else {
-    mainBtn = `<button type="button" data-cmd="play" class="ui-btn is-primary play-btn${isBusyLaunch ? " is-loading" : ""}" aria-busy="${isBusyLaunch}" ${playing || isBusyLaunch ? "disabled" : ""}>
+    mainBtn = `<button type="button" data-cmd="play" class="ui-btn is-primary play-btn${isBusyLaunch ? " is-loading" : ""}" aria-busy="${isBusyLaunch}" ${locked ? "disabled" : ""}>
+      <span class="launch-fill" aria-hidden="true" style="transform:scaleX(${(pct ?? 0)/100})"></span>
+      <span class="launch-shine" aria-hidden="true"></span>
       ${icon("Play", 16)}
       <span class="ui-spinner" aria-hidden="true" ${isBusyLaunch ? "" : "hidden"}></span>
-      <span class="play-label">${label}</span>
+      <span class="play-label">${esc(label)}</span>
     </button>`;
   }
 
@@ -188,7 +195,7 @@ export function renderHome(): string {
   const statusText = st.playing
     ? "Игра запущена"
     : isBusyLaunch
-      ? `${store.lastProgress.text || "Загрузка"}${pct > 0 ? ` · ${Math.round(pct)}%` : ""}`
+      ? `${store.launchProgress.text || label}`
       : !store.online
         ? "Автономный режим"
         : p
@@ -246,7 +253,7 @@ export function renderHome(): string {
                       <small>${esc(x.mc)} · ${esc(loaderLabel(x.loader))}</small>
                     </span>
                   </button>
-                  ${Button({ cmd: `quickPlay:${x.id}`, ico: "Play", variant: "icon", title: "Быстрый запуск", disabled: store.launchingPackId === x.id || (st.playing && st.playingPackId === x.id) })}
+                  ${Button({ cmd: `quickPlay:${x.id}`, ico: "Play", variant: "icon", title: "Быстрый запуск", disabled: locked })}
                 </div>`,
               )
               .join("")}
@@ -381,7 +388,7 @@ export function renderHome(): string {
         </div>
         <div class="hero-dock" role="group" aria-label="Запуск и настройки сборки">
           ${mainBtn}
-          ${isBusyLaunch ? Button({ cmd: "cancelOp", ico: "X", variant: "danger", title: "Отменить", extraClass: "hero-cancel-btn" }) : ""}
+          ${Button({ cmd: "cancelOp", ico: "X", variant: "danger", title: "Отменить", extraClass: "hero-cancel-btn", attrs: isBusyLaunch ? "" : "hidden" })}
           ${packSelector}
           ${
             p
@@ -396,6 +403,10 @@ export function renderHome(): string {
     <section class="stack home-overview" data-page-region="home-overview">
       <div class="split" data-page-region="home-overview-head">
         <h3>Обзор лаунчера</h3>
+        <div class="pass" aria-hidden="true">
+          <i class="pass-ridge"></i><i class="pass-light"></i><i class="pass-fog"></i>
+          <canvas class="pass-forest"></canvas>
+        </div>
         ${st.packs.length ? Button({ cmd: "new", label: "+ Новая сборка", variant: "ghost" }) : ""}
       </div>
       <div class="overview-grid" data-page-region="home-overview-grid">

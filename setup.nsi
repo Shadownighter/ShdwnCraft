@@ -7,8 +7,14 @@ Unicode true
 !define Source "release\win-unpacked"
 !endif
 !ifndef Version
-!define Version "1.2.0"
+!define Version "1.3.0"
 !endif
+VIProductVersion "${Version}.0"
+VIAddVersionKey "ProductName" "ShdwnCraft"
+VIAddVersionKey "FileDescription" "ShdwnCraft Setup"
+VIAddVersionKey "ProductVersion" "${Version}"
+VIAddVersionKey "FileVersion" "${Version}"
+VIAddVersionKey "LegalCopyright" "Shadownighter"
 !define AppKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\ShdwnCraftPersonal"
 Name "ShdwnCraft ${Version}"
 OutFile "ShdwnCraft-Setup-${Version}.exe"

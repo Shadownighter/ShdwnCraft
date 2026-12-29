@@ -45,6 +45,11 @@ export class DiscordPresence {
   private activity: DiscordActivity | null = null;
   private retry?: ReturnType<typeof setTimeout>;
   private coverRequest?: string;
+  private lastSent = 0;
+
+  refreshPlaying(): void {
+    if (this.activity?.startTimestamp && Date.now() - this.lastSent >= 2500) this.pushActivity();
+  }
 
   setConfig(enabled: boolean, clientId?: string): void {
     const cleanId = (clientId || "").trim();
@@ -58,17 +63,14 @@ export class DiscordPresence {
         socket.end(encodeFrame(1, {cmd:"SET_ACTIVITY", args:{pid:process.pid, activity:null}, nonce:randomUUID()}));
         socket.setTimeout(1000, () => socket.destroy());
       }
-      this.dispose();
+      this.disconnect();
       return;
     }
     if (changedId) {
-      this.dispose();
+      this.disconnect();
     }
-    if (!this.activity) {
-      this.setMenu();
-    } else {
-      this.pushActivity();
-    }
+    if (!this.activity) this.setMenu();
+    else if (!this.sock) this.pushActivity();
   }
 
   setMenu(): void {
@@ -96,6 +98,11 @@ export class DiscordPresence {
   }
 
   dispose(): void {
+    this.enabled = false;
+    this.disconnect();
+  }
+
+  private disconnect(): void {
     clearTimeout(this.retry);
     this.retry = undefined;
     this.coverRequest = undefined;
@@ -143,8 +150,10 @@ export class DiscordPresence {
         nonce,
       };
       this.sock.write(encodeFrame(1, payload));
+      this.lastSent = Date.now();
     } catch {
-      this.dispose();
+      this.disconnect();
+      this.scheduleRetry();
     }
   }
 
@@ -172,7 +181,8 @@ export class DiscordPresence {
       try {
         socket.write(encodeFrame(0, { v: 1, client_id: this.clientId }));
       } catch {
-        this.dispose();
+        this.disconnect();
+        this.scheduleRetry();
       }
     });
 
@@ -220,14 +230,14 @@ export class DiscordPresence {
         this.sock = null;
         this.connectPipe(idx + 1);
       } else {
-        this.dispose();
+        this.disconnect();
         this.scheduleRetry();
       }
     });
 
     socket.on("close", () => {
       if (this.sock === socket) {
-        this.dispose();
+        this.disconnect();
         this.scheduleRetry();
       }
     });

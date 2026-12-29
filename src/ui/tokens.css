@@ -1,18 +1,18 @@
 :root {
   color-scheme: dark;
-  --a: #9d7bff;
+  --a: #00e9df;
   --accent: var(--a);
   --accent-hover: color-mix(in srgb, var(--a) 84%, white);
-  --accent-rgb: 157, 123, 255;
+  --accent-rgb: 0, 233, 223;
   --accent-glow: rgba(var(--accent-rgb), .3);
   --on-accent: #0b0e18;
   --glow-a: var(--a);
   --b: #44e2ed;
-  --bg: #090b12;
-  --bg-elev: #0f121d;
-  --surface: #141826;
-  --surface-hover: #1b2033;
-  --surface-soft: rgba(20, 24, 38, 0.72);
+  --bg: #080d15;
+  --bg-elev: #0e1520;
+  --surface: #151e2c;
+  --surface-hover: #202d40;
+  --surface-soft: rgba(21, 30, 44, 0.8);
   --glass: rgba(18, 22, 34, 0.64);
   --glass-strong: rgba(15, 18, 29, 0.86);
   --glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.08);
@@ -20,7 +20,7 @@
   --border-strong: rgba(255, 255, 255, 0.13);
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --text: #f3f5ff;
-  --mut: #9298b3;
+  --mut: #b0bdcf;
   --ok: #5be0a8;
   --warn: #f4be6a;
   --err: #ff7e97;

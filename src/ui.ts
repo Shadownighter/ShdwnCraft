@@ -1,3 +1,4 @@
+import { chooseFeatures, titleKey } from "./ui/featured";
 import { version as appVersion } from "../package.json";
 import { canonical, idOf, sources, providers, labels, mergeVersions, rememberPairs } from "./ui/catalog-sources";
 import { packSelectionBar } from "./ui/pages/packs";
@@ -6,6 +7,10 @@ import { getCompatibilityReason, type CatalogCheck, type CatalogEvidence } from 
 import { humanizeError } from "./messages";
 import type { ExternalCopyOptions, ExternalInstance } from "./launchers";
 import "./style.css";
+import "./ui/shdwncraft.css";
+import "./ui/scenes.css";
+import { initCoverPreview, coverBinding, matchesCover } from "./ui/cover-preview";
+import { animateScene, cancelScenes, captureIcon, flyIcon, syncMist, syncVisualBudget, mayAnimate } from "./ui/scenes";
 import { defaults, loaders, normalizePackIconColor, ramLimit, type Pack } from "./settings";
 import { matchPreset } from "./ui/palette";
 import { applyAccent, resolveAccent } from "./ui/accent";
@@ -57,7 +62,7 @@ import { homePlayState, mountPalette, renderHome } from "./ui/pages/home";
 import { hydrateHead3D } from "./ui/head3d";
 import { withButtonLoading, type ButtonLoadingOptions } from "./ui/loading";
 import {
-  renderPacks, gridOptions, packVersionChannels, renderPackVersionChannels,
+  renderPacks, syncPackPlayButtons, gridOptions, packVersionChannels, renderPackVersionChannels,
   renderPackVersionFilter, renderPackVersionSelect,
 } from "./ui/pages/packs";
 import { description, remoteImageUrl } from "./ui/description";
@@ -217,6 +222,7 @@ if (location.hash === "#tray") {
   trayRoot.className = "tray-popup";
   document.body.replaceChildren(trayRoot, tooltip);
   let previousLayout = "";
+  let trayPalette = "";
   const renderTrayMenu = (info: TraySyncPayload & {
     updateReady?: boolean; percent?: number; cancellable?: boolean; playingPackId?: string;
   }) => {
@@ -234,7 +240,15 @@ if (location.hash === "#tray") {
     if (key === previousLayout) return updateHeader();
     previousLayout = key;
     document.documentElement.dataset.theme = info.theme || "night";
-    if (info.color) applyAccent(info.color);
+    document.body.classList.toggle("still", !!info.still);
+    const palette = JSON.stringify([info.color, info.accentEnd, info.accentSkin]);
+    if (palette !== trayPalette) {
+      trayPalette = palette;
+      applyAccent(info.color, info.accentEnd);
+      if (info.accentSkin) void extractDominantColor(info.accentSkin).then(tone => {
+        if (tone && palette === trayPalette) applyAccent(tone);
+      });
+    }
     if (info.glowColor) {
       document.documentElement.style.setProperty("--glow-a", info.glowColor);
     }
@@ -246,13 +260,14 @@ if (location.hash === "#tray") {
            .map(
              (p) => p.id === info.playingPackId
                ? `<button type="button" class="tray-item tray-running" data-tray="nav:Console" title="${esc(p.name)} · Открыть консоль">
-                    ${packSelectIcon(p, 20)}<span class="tray-item-name">${esc(p.name)}</span>
+                    ${packSelectIcon(p, 24)}<span class="tray-item-name">${esc(p.name)}</span>
                     <small class="tray-item-meta">${esc(p.mc)}</small><strong>Консоль</strong>
                   </button>`
                : `<button type="button" class="tray-item ${p.current ? "is-current" : ""}" data-tray="play:${esc(p.id)}" ${info.canPlay ? "" : "disabled"} title="${esc(p.name)} · ${esc(p.mc)}">
-               ${packSelectIcon(p, 20)}
+               ${packSelectIcon(p, 24)}
                <span class="tray-item-name">${esc(p.name)}</span>
                <small class="tray-item-meta">${esc(p.mc)}</small>
+               ${icon("Play", 13, "tray-play")}
              </button>`,
            )
            .join("")}`
@@ -284,7 +299,7 @@ if (location.hash === "#tray") {
       </div>
       ${updateBanner}
       <div class="tray-scroll" id="tray-scroll">
-        <button type="button" class="tray-item" data-tray="open">${icon("House", 15)}<span class="tray-item-name">Открыть ShdwnCraft</span></button>
+        <button type="button" class="tray-item" data-tray="open">${icon("House", 16)}<span class="tray-item-name">Открыть ShdwnCraft</span>${icon("ChevronRight", 16)}</button>
         ${info.cancellable ? `<button type="button" class="tray-item is-warn" data-tray="cancel">${icon("X", 15)}<span class="tray-item-name">Отменить операцию</span></button>` : ""}
         ${packsHtml}
         <div class="tray-sep"></div>
@@ -302,8 +317,8 @@ if (location.hash === "#tray") {
   document.body.className = "tray-mode";
   renderTrayMenu({
     theme: "night",
-    color: "#9d7bff",
-    glowColor: "#9d7bff",
+    color: defaults.color,
+    glowColor: defaults.color,
     version: appVersion,
     status: "ready",
     statusText: "Готов",
@@ -441,8 +456,19 @@ const CMD_LOADING: Record<string, ButtonLoadingOptions> = {
 let catalogRequestId = 0;
 let catalogLoading = false;
 let catalogError = "";
-let featuredRequested = false;
+let featuredKey = "";
+let featureRequest = 0;
+let featuredRows: any[] = [];
+let featuredPaused = localStorage.getItem("featured-pause") === "1";
+let hiddenFeatures: string[] = [];
+try {
+  const saved = JSON.parse(localStorage.getItem("featured-hidden") || "[]");
+  if (Array.isArray(saved)) hiddenFeatures = saved.filter(k=>typeof k==="string").slice(-100);
+} catch { /* Пропускаем повреждённые настройки витрины. */ }
+let stopFeature: (()=>void) | undefined;
+let resumeFeature: (()=>void) | undefined;
 let featuredLoading = false;
+let featureDetailsPending = false;
 let catalogNetwork = Promise.resolve();
 
 function syncCatalogFavorites(animate?: string) {
@@ -611,13 +637,116 @@ function updateCatalogGrid() {
   syncTabPills(content);
 }
 
-function updateCatalogHero(loading = featuredLoading || (!featuredRequested && store.online)) {
+function setFeatures(rows:any[]) {
+  featuredRows = rows;
+  store.featured = chooseFeatures(rows, hiddenFeatures);
+  store.featuredIndex = 0;
+  updateCatalogHero();
+}
+
+function stepFeature(delta:number) {
+  const n = store.featured.length;
+  if (n < 2) return;
+  store.featuredIndex = (store.featuredIndex + delta + n) % n;
+  updateCatalogHero();
+}
+
+function updateCatalogHero() {
   const hero = $("#catalog-hero");
-  if (!hero?.isConnected) return;
-  const html = renderCatalogHero(loading);
+  if (!hero?.isConnected || store.page !== "Compass") return;
+  const html = renderCatalogHero(featuredLoading, featuredPaused, store.filter.category, hiddenFeatures.length > 0);
   if (renderedMarkup.get(hero) === html) return;
+  stopFeature?.();
+  const previous = hero.querySelector<HTMLImageElement>("img.cat-hero-bg:not(.leaving)");
+  const focus = hero.querySelector<HTMLElement>(":focus-visible")?.dataset.cmd;
   hero.innerHTML = html;
   renderedMarkup.set(hero, html);
+  const section = hero.querySelector<HTMLElement>(".cat-hero:not(.catalog-skeleton)");
+  if (!section) return;
+  if (focus) hero.querySelector<HTMLElement>(`[data-cmd="${CSS.escape(focus)}"]`)?.focus({preventScroll:true});
+  const image = section.querySelector<HTMLImageElement>(".cat-hero-bg");
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches || document.body.matches(".still,.low-spec");
+  if (image) {
+    if (previous?.naturalWidth && previous.src !== image.src && !reduced) {
+      previous.classList.add("leaving");
+      section.insertBefore(previous,image);
+      void image.decode().then(()=>{
+        if (!image.isConnected) return;
+        const fade = image.animate([{opacity:0},{opacity:image.classList.contains("is-blur") ? .45 : 1}],{duration:550,easing:"ease-out"});
+        fade.onfinish = () => previous.remove();
+      }).catch(()=>{ previous.remove(); image.remove(); });
+    }
+    void extractDominantColor(image.src).then(color=>{
+      if (color && image.isConnected) section.style.setProperty("--feat-tone",color);
+    });
+  }
+  const bar = section.querySelector<HTMLElement>(".feat-clock");
+  if (!bar) return;
+  const next = store.featured[(store.featuredIndex+1)%store.featured.length];
+  const url = remoteImageUrl(next.gallery) || remoteImageUrl(next.image);
+  if (url) {
+    const preload = new Image();
+    preload.referrerPolicy = "no-referrer";
+    preload.src = url;
+  }
+  const clock = bar.animate([{transform:"scaleX(0)"},{transform:"scaleX(1)"}],8000);
+  clock.pause();
+  const abort = new AbortController();
+  let visible = false;
+  const sync = () => {
+    const wait = document.body.matches(".game-active") || featureDetailsPending || featuredPaused || !visible || document.hidden || !document.hasFocus() ||
+      hero.matches(":hover") || hero.querySelector(":focus-visible") || document.querySelector("dialog[open]");
+    section.classList.toggle("stopped",!!wait);
+    if (wait) clock.pause();
+    else if (clock.playState !== "running") clock.play();
+  };
+  resumeFeature = sync;
+  clock.onfinish = () => { if (bar.isConnected && !featuredPaused) stepFeature(1); };
+  const observer = new IntersectionObserver(([entry])=>{if (!abort.signal.aborted) {visible=entry.isIntersecting;sync();}});
+  observer.observe(hero);
+  const dialogs = new MutationObserver(sync);
+  dialogs.observe(document.body,{attributes:true,subtree:true,attributeFilter:["open"]});
+  for (const name of ["pointerenter","pointerleave","focusin","focusout"])
+    hero.addEventListener(name,sync,{signal:abort.signal});
+  document.addEventListener("visibilitychange",sync,{signal:abort.signal});
+  document.addEventListener("visual-budget",sync,{signal:abort.signal});
+  for (const name of ["focus","blur"])
+    window.addEventListener(name,sync,{signal:abort.signal});
+  sync();
+  stopFeature = () => {
+    abort.abort(); observer.disconnect(); dialogs.disconnect();
+    clock.onfinish=null; clock.cancel(); resumeFeature=undefined; stopFeature=undefined;
+  };
+}
+
+function requestFeatures() {
+  const {category,source} = store.filter;
+  const key = source + ":" + category;
+  if (!store.online || featuredKey === key) return;
+  const ticket = ++featureRequest;
+  featuredKey = key;
+  featuredLoading = true;
+  setFeatures([]);
+  const gridRequest = catalogRequestId;
+  const gridSupplies = category && store.filter.type==="modpack" && !store.filter.query && store.filter.page===0;
+  catalogNetwork = catalogNetwork.then(async () => {
+    if (ticket !== featureRequest) return;
+    let rows:any[] = [];
+    try {
+      if (gridSupplies && gridRequest === catalogRequestId && !catalogError && store.filter.type==="modpack" && !store.filter.query && !store.filter.page)
+        rows = store.results;
+      else {
+        const data = category
+          ? await call("search",{category,source,type:"modpack",query:"",sort:"downloads",page:0})
+          : await call("featuredModpacks",{source});
+        rows = Array.isArray(data) ? data : data?.rows || [];
+      }
+    } catch { /* Оставляем доступным обычный каталог. */ }
+    if (ticket !== featureRequest) return;
+    featuredLoading = false;
+    if (!rows.length) featuredKey = "";
+    setFeatures(rows);
+  });
 }
 
 const catalogCache = new Map<string,{time:number;data:any}>();
@@ -665,6 +794,7 @@ async function runCatalogSearch() {
     }
   });
   catalogNetwork = pending.catch(() => {});
+  requestFeatures();
   await pending;
 }
 
@@ -679,19 +809,7 @@ function loadCatalog() {
     return;
   }
   if (!store.searched && !catalogLoading) void runCatalogSearch();
-  if (featuredRequested) return;
-  featuredRequested = true;
-  featuredLoading = true;
-  // Используем ту же очередь IPC, чтобы витрина и поиск не мешали друг другу.
-  catalogNetwork = catalogNetwork.then(async () => {
-    try {
-      store.featured = (await call("featuredModpacks")) || [];
-    } catch {
-      featuredRequested = false;
-    }
-    featuredLoading = false;
-    updateCatalogHero(false);
-  });
+  requestFeatures();
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(q: string) =>
@@ -749,6 +867,8 @@ function showWindowDialog(dialog: HTMLDialogElement) {
   const oldIndex = windowDialogs.indexOf(dialog);
   if (oldIndex >= 0) windowDialogs.splice(oldIndex, 1);
   windowDialogs.push(dialog);
+  syncMist();
+  refreshActions();
   syncDialogTitlebar();
 }
 
@@ -758,6 +878,8 @@ document.addEventListener("close", event => {
   if (dialog === modal && updatingMods) renderDownloadDock();
   const index = windowDialogs.indexOf(dialog);
   if (index >= 0) windowDialogs.splice(index, 1);
+  syncMist();
+  refreshActions();
   syncDialogTitlebar();
 }, true);
 
@@ -770,22 +892,84 @@ document.addEventListener("click", event => {
   if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
 });
 
-function notify(msg: string, kind: "info" | "success" | "error" = "info") {
+type NoticeAction = {
+  key: string;
+  label: string;
+  available: () => boolean;
+  execute: () => void | Promise<void>;
+};
+const notices = new Map<string,{sync:()=>void; dismiss:(immediate?: boolean)=>void}>();
+const pendingActions = new Set<string>();
+function refreshActions() {
+  for (const notice of notices.values()) notice.sync();
+}
+function atPack(id:string) {
+  return store.page === "Boxes" && store.packView === "detail" && currentPack()?.id === id;
+}
+function notify(msg: string, kind: "info" | "success" | "error" = "info", action?: NoticeAction) {
   if (kind === "error") msg = humanizeError(msg);
+  const key = action?.key ?? kind + ":" + msg;
+  if (notices.has(key)) return;
   const toast = document.createElement("div");
   toast.className = "ui-toast is-" + kind;
   toast.innerHTML = `${icon(kind === "success" ? "Check" : kind === "error" ? "X" : "Info", 16)}
     <span class="grow">${esc(msg)}</span>
     <button type="button" aria-label="Закрыть уведомление">${icon("X", 14)}</button>`;
-  const dismiss = () => {
+  let remaining = kind === "error" ? 6500 : 4200;
+  let timer = 0, started = 0;
+  const dismiss = (immediate = false) => {
     if (!toast.isConnected || toast.classList.contains("is-leaving")) return;
     window.clearTimeout(timer);
+    notices.delete(key);
+    if (immediate) return toast.remove();
     toast.classList.add("is-leaving");
     window.setTimeout(() => toast.remove(), 180);
   };
-  const timer = window.setTimeout(dismiss, kind === "error" ? 6500 : 4200);
-  toast.querySelector("button")!.onclick = dismiss;
+  const close = toast.querySelector("button")!;
+  close.onclick = () => dismiss();
+  const control = document.createElement("button");
+  if (action) {
+    control.type = "button";
+    control.className = "toast-action";
+    control.textContent = action.label;
+    close.before(control);
+    control.onclick = async () => {
+      if (control.disabled || pendingActions.has(key) || !action.available() || store.working) return;
+      pendingActions.add(key);
+      control.disabled = true;
+      dismiss();
+      try { await action.execute(); }
+      catch (error) { if (!(error instanceof ShownCrashError)) notify(humanizeError(error),"error"); }
+      finally { pendingActions.delete(key); refreshActions(); }
+    };
+  }
+  const sync = () => {
+    if (!action) return;
+    control.hidden = !action.available();
+    control.disabled = store.working || pendingActions.has(key);
+  };
+  const pause = () => {
+    if (!timer) return;
+    clearTimeout(timer);
+    timer = 0;
+    remaining -= performance.now()-started;
+  };
+  const resume = () => {
+    if (timer || toast.classList.contains("is-leaving") || !notices.has(key) || toast.matches(":hover,:focus-within") || document.hidden || windowDialogs.length) return;
+    started = performance.now();
+    timer = window.setTimeout(dismiss,Math.max(0,remaining));
+  };
+  toast.onpointerenter = pause;
+  toast.addEventListener("focusin",pause);
+  toast.onpointerleave = resume;
+  toast.addEventListener("focusout",()=>queueMicrotask(resume));
+  while (notices.size >= 3) notices.values().next().value!.dismiss(true);
+  notices.set(key,{dismiss,sync:()=>{
+    sync();
+    if (document.hidden || windowDialogs.length) pause(); else resume();
+  }});
   toasts.append(toast);
+  notices.get(key)!.sync();
 }
 
 class ShownCrashError extends Error {}
@@ -793,7 +977,12 @@ class ShownCrashError extends Error {}
 async function call(cmd: string, a?: unknown) {
   const r = await api.call(cmd, a);
   if (r.crashReport) {
-    showCrashModal(r.crashReport);
+    if (modal.open || document.hidden) {
+      notify("Minecraft завершился с ошибкой","error",{
+        key:"crash",label:"Диагностика",available:()=>!modal.open,
+        execute:()=>showCrashModal(r.crashReport),
+      });
+    } else showCrashModal(r.crashReport);
     throw new ShownCrashError(humanizeError(r.error || r.crashReport.title, cmd));
   }
   if (r.error) throw new Error(humanizeError(r.error, cmd));
@@ -842,7 +1031,7 @@ function visibleProgress(): LiveProgress {
 
 function progressPercent(p: LiveProgress) {
   if (p.stage === "catalog-paused") return p.percent ?? 0;
-  return typeof p.percent === "number" && Number.isFinite(p.percent) && p.percent > 0
+  return typeof p.percent === "number" && Number.isFinite(p.percent) && (p.percent > 0 || (!!p.launchPackId && p.percent === 0))
     ? Math.min(100, p.percent)
     : null;
 }
@@ -993,6 +1182,7 @@ function renderDownloadDock() {
 }
 
 function renderPopover() {
+  refreshActions();
   const show = store.popoverOpen;
   popover.hidden = !show;
   renderDownloadDock();
@@ -1091,7 +1281,7 @@ function renderSidebar() {
   if (!sidebar.querySelector(".nav-links")) {
     sidebar.innerHTML = `
       <div class="brand">
-        <img src="./mark.png" alt="ShdwnCraft">
+        <span class="brand-mark"><img src="./mark.png" alt=""></span>
         <span>ShdwnCraft</span>
       </div>
       <div class="nav-links">
@@ -1108,6 +1298,8 @@ function renderSidebar() {
       </div>
       <div class="sidebar-foot">${footHtml}</div>
     `;
+    const nav = sidebar.querySelector(".nav-links");
+    if (nav) new ResizeObserver(() => syncSidebarPill(sidebar)).observe(nav);
   } else {
     for (const btn of sidebar.querySelectorAll<HTMLElement>(".nav-item")) {
       const id = btn.dataset.cmd?.slice(4);
@@ -1301,7 +1493,9 @@ function getLightboxList(): ScreenshotEntry[] {
     : store.screenshots;
 }
 
+const stopPreview = initCoverPreview(content);
 function renderLightbox() {
+  stopPreview();
   const list = getLightboxList();
   const idx = store.lightboxIndex;
   const item = idx >= 0 && idx < list.length ? list[idx] : null;
@@ -1318,7 +1512,7 @@ function renderLightbox() {
         <small>${esc(fmtDate(item.mtime))} · ${fmtBytes(item.sizeBytes)}</small>
       </div>
       <div class="row" style="gap:8px">
-        ${Button({ cmd: `setShotCover:${idx}`, label: "Сделать обложкой", ico: "ImageIcon" })}
+        ${Button({ cmd: `setShotCover:${idx}`, attrs: coverBinding(item), label: "Сделать обложкой", ico: "ImageIcon" })}
         ${Button({ cmd: `copyShot:${idx}`, label: "Копировать в буфер", ico: "Copy" })}
         ${Button({ cmd: `revealShot:${idx}`, label: "Открыть в проводнике", ico: "FolderOpen" })}
         ${Button({ cmd: `deleteShot:${idx}`, label: "Удалить", ico: "Trash2", variant: "danger" })}
@@ -1532,6 +1726,7 @@ function displayModStatuses() {
     empty.hidden = visible > 0 || !updatesOnly;
     if (!empty.isConnected) list.append(empty);
   }
+  refreshActions();
 }
 
 async function refreshModStatuses(packId: string) {
@@ -1562,7 +1757,7 @@ async function refreshScreenshots() {
 let loadedPackTab = "";
 const renderedMarkup = new WeakMap<HTMLElement, string>();
 
-async function render(refreshState = true) {
+async function render(refreshState = true, onPaint?: () => void) {
   const revision = ++renderRevision;
   if (refreshState || !store.state) {
     let state: AppState;
@@ -1595,6 +1790,7 @@ async function render(refreshState = true) {
     store.hasRollback = false;
   }
   paintPage(loadingPackTab);
+  onPaint?.();
   if (page === "Compass") return;
 
   if (page === "Boxes" && pack && store.packView === "detail") {
@@ -1663,6 +1859,7 @@ function rememberRegions(node: HTMLElement) {
 }
 
 function paintPage(loadingPackTab = false) {
+  stopPreview();
   const st = store.state;
   if (!st.defaultSteveUrl && (!st.users.length || st.users.some(user => !user.skinUrl))) {
     defaultSkin ??= api.call("defaultSteve").then((res: {value?: string}) => String(res?.value || "")).catch(() => "");
@@ -1685,6 +1882,7 @@ function paintPage(loadingPackTab = false) {
   );
   document.body.classList.toggle("still", !st.motion);
   document.body.classList.toggle("low-spec", !!st.lowSpec);
+  syncVisualBudget(st.playing);
   if (st.background) {
     bgLayer.style.backgroundImage = `url("shd-local://bg/${encodeURIComponent(st.background)}")`;
     bgLayer.classList.add("visible");
@@ -1694,6 +1892,8 @@ function paintPage(loadingPackTab = false) {
   }
 
   const nextHeroBg = packCoverUrl(p);
+  const changeCover = store.page === "House" && !!store.heroBgUrl &&
+    store.heroBgUrl !== nextHeroBg && !!content.querySelector(".home-hero");
   if (store.heroBgUrl !== nextHeroBg) {
     store.heroPrevBgUrl = store.heroBgUrl;
     store.heroBgUrl = nextHeroBg;
@@ -1722,6 +1922,7 @@ function paintPage(loadingPackTab = false) {
   const entering = root?.dataset.page !== store.page;
   const useRegions = ["House", "Boxes", "Users"].includes(store.page);
   if (entering || !root) {
+    cancelScenes();
     disposeSkinViewer();
     root = document.createElement("div");
     root.className = "page-enter";
@@ -1743,11 +1944,27 @@ function paintPage(loadingPackTab = false) {
     if (store.page === "Shirt") disposeSkinViewer();
     root.innerHTML = html;
   }
+  refreshActions();
   if (store.page === "Boxes" && store.packTab === "mods") displayModStatuses();
   if (markAnchor && (!markAnchor.isConnected || [...marked].some(row=>!row.isConnected))) resetSelection();
   if (store.page === "Compass") loadCatalog();
+  else stopFeature?.();
   if (store.page === "House" || store.page === "Boxes") updateSampledPackAccents(content);
   if (store.page === "House") {
+    if (changeCover && mayAnimate()) {
+      const art = root.querySelector<HTMLImageElement>(".home-hero-bg:not(.is-prev)");
+      void art?.decode().then(() => {
+        if (!art.isConnected || !mayAnimate()) return;
+        const light = document.createElement("i");
+        light.className = "valley-light";
+        art.after(light);
+        const a = animateScene(light,[
+          {opacity:0,transform:"translateX(8%)"},{opacity:.48,offset:.4},
+          {opacity:0,transform:"translateX(-7%)"}
+        ],790)!;
+        a.finished.then(()=>light.remove(),()=>light.remove());
+      }).catch(()=>{ /* Для недоступной обложки остаётся штатный фон. */ });
+    }
     mountPalette(profileTheme=>savePreferences({profileTheme}));
     if (!entering && nick && !nick.isConnected) {
       const next = content.querySelector("#nickname");
@@ -1795,6 +2012,7 @@ function paintPage(loadingPackTab = false) {
 async function run(fn: () => Promise<void>) {
   if (store.working) return;
   store.working = true;
+  refreshActions();
   document.body.classList.add("busy");
   renderSidebar();
   try {
@@ -1808,6 +2026,7 @@ async function run(fn: () => Promise<void>) {
     else notify(isCancel ? "Операция отменена" : msg, isCancel ? "info" : "error");
   } finally {
     store.working = false;
+    refreshActions();
     document.body.classList.remove("busy");
     if (!archiveImporting && !store.launchingPackId && !store.queue.some((x) => x.status === "running")) {
       store.lastProgress = { text: "" };
@@ -1815,6 +2034,7 @@ async function run(fn: () => Promise<void>) {
     renderTitlebar();
     renderSidebar();
     renderPopover();
+    if (store.page === "Boxes") syncPackPlayButtons(content);
     syncHomePlayButton();
     if (openUpdatesFromTray) {
       store.page = "Settings";
@@ -1830,7 +2050,7 @@ function launchGame(packId: string | undefined, world?: string) {
     return;
   }
   store.launchingPackId = packId;
-  store.lastProgress = { text: "Запуск…", stage: "launch" };
+  store.lastProgress = store.launchProgress = { text: "Запуск…", stage: "launch", launchPackId: packId };
   syncHomePlayButton();
   void (async () => {
     try {
@@ -1839,9 +2059,11 @@ function launchGame(packId: string | undefined, world?: string) {
     } catch (error) {
       if (!(error instanceof ShownCrashError)) notify(humanizeError(error), "error");
     } finally {
+      store.launchProgress = { text: "" };
       store.launchingPackId = "";
       if (!store.queue.some(q => q.status === "running")) store.lastProgress = {text:""};
       if (!store.working) await run(render);
+      if (store.page === "Boxes") syncPackPlayButtons(content);
       syncHomePlayButton();
     }
   })();
@@ -2270,11 +2492,11 @@ function renderImportModal(tab: "file" | "launcher", scanning = false, error = "
   modal.innerHTML = `<div class="stack">
     <h2>Импорт и перенос сборок</h2>
     ${Tabs([
-      { id: "file", label: "Из файла (.mrpack / .zip / .shdwn)", ico: "FolderOpen" },
+      { id: "file", label: "Из файла", ico: "FolderOpen" },
       { id: "launcher", label: "Из другого лаунчера", ico: "Boxes" },
     ], tab, "importTab")}
     ${tab === "file" ? `<div class="stack">
-      <p>Выберите файл сборки на компьютере или перетащите архив в окно лаунчера.</p>
+      <p>Выберите или перетащите сюда файл .mrpack, .zip или архив ShdwnCraft.</p>
       <div class="row">${Button({ cmd: "inspectImport", label: "Выбрать файл сборки…", ico: "FolderOpen", variant: "primary" })}</div>
     </div>` : `<div class="stack">
       ${scanning ? `<div class="import-status" role="status">${importSpinner}Ищем сборки в других лаунчерах…</div>`
@@ -3007,6 +3229,22 @@ async function saveProfilePosition(id: string, destination: number) {
   await render();
 }
 
+async function addToQueue(payload: {key:string;[key:string]:unknown}, origin: HTMLElement | null) {
+  const source = captureIcon(origin);
+  const page = store.page;
+  const receipt = await call("enqueue",{...payload,withReceipt:true});
+  // Событие очереди может прийти после ответа на команду установки.
+  if (!receipt?.queued) return receipt;
+  if (source) requestAnimationFrame(() => {
+    if (store.page !== page) return;
+    const target = document.querySelector<HTMLElement>(
+      "#download-dock:not([hidden]) .dl-pulse, #popover-layer:not([hidden]) .dl-pop-title"
+    );
+    flyIcon(source, target || document.querySelector(".tb-dl"), "queue");
+  });
+  return receipt.message;
+}
+
 async function act(code: string) {
   const parts = code.split(":");
   const cmd = parts[0];
@@ -3038,6 +3276,7 @@ async function act(code: string) {
     }
     case "jumpMod": {
       await call("select",parts[1]);
+      updatesOnly = false;
       store.fileQuery = parts.slice(2).join(":");
       store.packTab = "mods";
       store.packView = "detail";
@@ -3130,13 +3369,16 @@ async function act(code: string) {
       updatePackIconPreview();
       return;
     }
-    case "nav":
+    case "nav": {
+      const origin = arg === "Boxes" && store.page === "House"
+        ? captureIcon(content.querySelector(".home-hero-identity > :first-child:not(.stack)")) : undefined;
       store.accountPopoverOpen = false;
       if (arg === "Boxes") {
         store.packView = "grid";
       }
       store.page = arg as RouteId;
-      return render(false);
+      return render(false, () => flyIcon(origin,content.querySelector(".pack-grid-card.is-current .pack-grid-icon > :first-child"),"focus"));
+    }
     case "gridOrder":
       gridOptions.order = Number(arg);
       return paintPage();
@@ -3224,6 +3466,7 @@ async function act(code: string) {
     case "choose":
       return chooseCurrent("select",arg);
     case "quickPlay": {
+      if (store.launchingPackId || store.state.playing) return;
       await call("select", arg);
       const pk = store.state.packs.find(pack => pack.id === arg);
       const hasUser = !!(
@@ -3246,25 +3489,53 @@ async function act(code: string) {
     case "toggleFavFilter":
       store.filter.favoritesOnly = !store.filter.favoritesOnly;
       return updateCatalogGrid();
+    case "featPause": {
+      featuredPaused = !featuredPaused;
+      localStorage.setItem("featured-pause",featuredPaused ? "1":"0");
+      const button = document.querySelector<HTMLButtonElement>('[data-cmd="featPause"]');
+      if (button) {
+        button.innerHTML = icon(featuredPaused ? "Play":"Pause",16);
+        button.setAttribute("aria-pressed",String(featuredPaused));
+        button.removeAttribute("title");
+        button.dataset.tooltip = featuredPaused ? "Продолжить автосмену":"Приостановить автосмену";
+        button.setAttribute("aria-label",button.dataset.tooltip);
+      }
+      resumeFeature?.();
+      return;
+    }
+    case "featStep": return stepFeature(Number(arg));
+    case "featHide":
+    case "featRestore": {
+      const item = store.featured[store.featuredIndex];
+      if (!item && cmd === "featHide") return;
+      hiddenFeatures = cmd === "featRestore" ? [] : [...hiddenFeatures,titleKey(item.name)].slice(-100);
+      localStorage.setItem("featured-hidden",JSON.stringify(hiddenFeatures));
+      setFeatures(featuredRows);
+      return;
+    }
     case "featPick":
       store.featuredIndex = Number(arg) || 0;
       return updateCatalogHero();
     case "featInfo": {
       const item = store.featured[Number(arg)];
-      if (item) await showProjectInfoModal(item, `featInstall:${arg}`);
+      if (!item) return;
+      featureDetailsPending = true;
+      resumeFeature?.();
+      try { await showProjectInfoModal(item, `featInstall:${arg}`); }
+      finally { featureDetailsPending = false; resumeFeature?.(); }
       return;
     }
     case "featInstall": {
       const item = store.featured[Number(arg)];
       if (!item) return;
-      message = await call("enqueue", {
-        source: "mr",
+      message = await addToQueue({
+        source: item.source,
         type: "modpack",
         key: item.key,
         name: item.name,
         cover: item.gallery || item.image || "",
         icon: item.image || "auto",
-      });
+      }, content.querySelector(".cat-thumb-btn.is-active img"));
       if (modal.open) modal.close();
       if (message) notify(message, "success");
       return;
@@ -3377,7 +3648,8 @@ async function act(code: string) {
       if (j.isConnected && modal.open) j.value = path;
       return;
     }
-    case "savePack":
+    case "savePack": {
+      const creating = !modal.dataset.id;
       if (!val("mc")) throw new Error("Выберите версию Minecraft.");
       message = await call("pack", {
         id: modal.dataset.id,
@@ -3395,10 +3667,18 @@ async function act(code: string) {
         accountId: val("packAccount"),
         copyFromPackId: val("copyPrefsFrom"),
       });
+      const source = creating && modal.open ? captureIcon(modal.querySelector(".pack-icon-image > :first-child")) : undefined;
       modal.close();
       store.page = "Boxes";
       store.packView = "detail";
-      break;
+      await render(true, () => {
+        if (!source) return;
+        content.scrollTop = 0;
+        flyIcon(source,content.querySelector('[data-page-region="pack-summary"] .split > .row > :first-child'),"created");
+      });
+      if (message) notify(message,"success");
+      return;
+    }
     case "deletePack":
       message = await call("deletePack");
       break;
@@ -3506,7 +3786,7 @@ async function act(code: string) {
        if (reason.status !== "ok" && !(version && check.installed)) { notify(reason.text || reason.badge, "info"); return; }
        if (project !== current || !modal.open || current.payload !== before) return;
      }
-     message = await call("enqueue", { ...payload, versionId });
+     message = await addToQueue({ ...payload, versionId }, modal.querySelector(".project-header .catalog-icon"));
      if(message)modal.close();else return;
      break;
     }
@@ -3587,7 +3867,7 @@ async function act(code: string) {
         }
         choice=check.choice;
       }
-      message = await call("enqueue", {
+      message = await addToQueue({
         source: src,
         type,
         key: item.key,
@@ -3599,7 +3879,7 @@ async function act(code: string) {
             ? item.gallery || item.image || ""
             : undefined,
         icon: type === "modpack" ? item.image || "auto" : undefined,
-      });
+      }, content.querySelector(`[data-cmd="enqueue:${Number(arg)}"]`)?.closest(".proj-card")?.querySelector(".proj-icon img") ?? null);
       if (modal.open) modal.close();
       if (message) notify(message, "success");
       return;
@@ -3664,13 +3944,17 @@ async function act(code: string) {
       modal.close();
       void (async () => {
         try {
-          const result = await call("confirmImport", { path });
-          notify(result, "success");
+          const {message,packId} = await call("confirmImport", { path, withTarget:true });
           if (store.page === page) {
             store.page = "Boxes";
             store.packView = "detail";
           }
           if (!store.working) await run(render);
+          notify(message,"success",{
+            key:"import:"+packId, label:"Открыть",
+            available:()=>!atPack(packId) && store.state.packs.some(p=>p.id === packId),
+            execute:()=>run(()=>act("openPackDetail:"+packId))
+          });
         } catch (error) {
           const message = (error as Error).message;
           notify(message, message === "Операция отменена пользователем" ? "info" : "error");
@@ -4091,7 +4375,7 @@ async function act(code: string) {
         <div class="stack" style="gap:6px;padding-top:6px;border-top:1px solid var(--border)">
           <small>Или загрузить по нику игрока (Minecraft / Ely.by)</small>
           <div class="row" style="gap:6px">
-            <input id="wardrobe-nick" class="ui-input grow" maxlength="16" placeholder="Например, Shadownighter">
+            <input id="wardrobe-nick" class="ui-input grow" maxlength="16" placeholder="Введите ник игрока" aria-label="Ник игрока для загрузки скина">
             ${Button({ cmd: "wardrobeAddNickBtn", label: "Загрузить", ico: "Download", variant: "primary" })}
           </div>
         </div>
@@ -4223,12 +4507,31 @@ function syncHomePlayButton() {
   if (store.page !== "House" || !store.state) return;
   const button = content.querySelector<HTMLButtonElement>('.home-hero [data-cmd="play"]');
   if (!button) return;
-  const {busy, playing, label} = homePlayState();
+  const {busy, locked, label, pct} = homePlayState();
+  const fill = button.querySelector<HTMLElement>(".launch-fill");
+  if (fill) {
+    const transform = `scaleX(${(pct ?? 0)/100})`;
+    if (fill.style.transform !== transform) fill.style.transform = transform;
+  }
+  const cancel = content.querySelector<HTMLButtonElement>(".hero-cancel-btn");
+  if (cancel && cancel.hidden === busy) cancel.hidden = !busy;
+  const status = content.querySelector<HTMLElement>(".home-hero-top > span.hero-glass-pill");
+  if (status) {
+    const caption = busy ? store.launchProgress.text || label :
+      store.state.playing ? "Игра запущена" : store.online ? "Готов к запуску" : "Автономный режим";
+    if (status.lastElementChild && status.lastElementChild.textContent !== caption)
+      status.lastElementChild.textContent = caption;
+    const dot = busy || store.state.playing ? "dot-busy" : "dot-ready";
+    if (status.firstElementChild && status.firstElementChild.className !== dot) status.firstElementChild.className = dot;
+  }
   const text = button.querySelector(".play-label");
   const spinner = button.querySelector<HTMLElement>(".ui-spinner");
   if (text && text.textContent !== label) text.textContent = label;
   if (spinner && spinner.hidden === busy) spinner.hidden = !busy;
-  if (button.disabled !== (busy || playing)) button.disabled = busy || playing;
+  if (button.disabled !== locked) button.disabled = locked;
+  for (const quick of content.querySelectorAll<HTMLButtonElement>('.recent-card [data-cmd^="quickPlay:"]')) {
+    if (quick.disabled !== locked && !quick.classList.contains("is-loading")) quick.disabled = locked;
+  }
   if (button.classList.contains("is-loading") !== busy) {
     button.classList.toggle("is-loading",busy);
     button.setAttribute("aria-busy",String(busy));
@@ -4281,6 +4584,14 @@ api.progress((payload: LiveProgress | string) => {
     return;
   }
   store.lastProgress = typeof payload === "string" ? { text: payload } : payload;
+  const launch = store.lastProgress;
+  if (launch.launchPackId && !store.state?.playing) {
+    const previous = store.launchingPackId;
+    if (launch.text) store.launchingPackId = launch.launchPackId;
+    else if (launch.launchPackId === store.launchingPackId) store.launchingPackId = "";
+    store.launchProgress = launch;
+    if (store.page === "Boxes" && previous !== store.launchingPackId) syncPackPlayButtons(content);
+  }
   if (updatingMods) showModProgress(store.lastProgress);
   updateTitlebarProgress();
   syncVisibleDownloadProgress();
@@ -4291,15 +4602,35 @@ const notifiedQueueIds = new Set<string>();
 
 api.queue((itemsList: QueueItem[]) => {
   store.queue = itemsList || [];
+  const ids = new Set(store.queue.map(q=>q.id));
+  for (const id of notifiedQueueIds) if (!ids.has(id)) notifiedQueueIds.delete(id);
   for (const q of store.queue) {
-    if (q.status === "running") notifiedQueueIds.delete(q.id);
+    if (q.status === "running") {
+      notifiedQueueIds.delete(q.id);
+      notices.get("retry:"+q.id)?.dismiss();
+    }
     if (q.status === "error" && q.error && !notifiedQueueIds.has(q.id)) {
       notifiedQueueIds.add(q.id);
-      notify(q.error, "error");
+      const retryable = /сеть|сетев|соединен|временно|долго не отвечает|тайм.?аут|интернет|timeout|HTTP 5\d\d/i.test(q.error);
+      notify(q.error, "error", retryable ? {
+        key:"retry:"+q.id, label:"Повторить",
+        available:()=>!store.popoverOpen && store.queue.some(job=>job.id===q.id && job.status==="error") &&
+          (!q.packId || !!store.state?.packs.some(p=>p.id===q.packId)) &&
+          !store.queue.some(job=>job.id!==q.id && job.key===q.key && job.source===q.source && job.packId===q.packId),
+        execute:()=>run(()=>act("retryQueue:"+q.id)),
+      } : undefined);
     }
     if (q.status === "done" && q.message && !notifiedQueueIds.has(q.id)) {
       notifiedQueueIds.add(q.id);
-      notify(q.message, "success");
+      const {packId,installedFile} = q;
+      const showMod = q.type==="mod" && packId && installedFile;
+      notify(showMod ? q.name + " · " + q.message : q.message, "success", q.type==="mod" && packId && installedFile ? {
+        key:"mod:"+packId+":"+installedFile, label:"Показать мод",
+        available:()=>!!store.state?.packs.some(p=>p.id===packId) &&
+          !(atPack(packId) && store.packTab==="mods" && ((!store.fileQuery && !updatesOnly) ||
+            content.querySelector(`[data-mod-name="${CSS.escape(installedFile)}"]:not([hidden])`))),
+        execute:()=>run(()=>act("jumpMod:"+packId+":"+installedFile)),
+      } : undefined);
     }
   }
   renderTitlebar();
@@ -4319,6 +4650,10 @@ api.onWindowState?.(({ maximized }: { maximized: boolean }) => {
 api.onPlayingState?.(({ playing, packId, userId, lastPlayedAt }: {
   playing: boolean; packId?: string; userId?: string; lastPlayedAt?: string;
 }) => {
+  store.launchingPackId = "";
+  store.launchProgress = { text: "" };
+  if (store.lastProgress.launchPackId) store.lastProgress = {text:""};
+  syncVisualBudget(playing);
   if (store.state) {
     if (playing && userId && lastPlayedAt) {
       const player = store.state.users.find(user => user.id === userId);
@@ -4327,8 +4662,12 @@ api.onPlayingState?.(({ playing, packId, userId, lastPlayedAt }: {
     store.state.playing = playing;
     store.state.playingPackId = playing ? packId : undefined;
   }
-  if (store.page === "House" && store.state) paintPage();
+  if (store.page === "House" && store.state) {
+    paintPage();
+    syncHomePlayButton();
+  }
   else {
+    if (store.page === "Boxes" && store.state) syncPackPlayButtons(content);
     renderTitlebar();
     renderSidebar();
   }
@@ -4458,6 +4797,15 @@ document.addEventListener("click", (e) => {
     if (cmdId==="jumpCatalog") cmdId += ":"+val("cmd-input").trim();
     store.cmdOpen=false;
     renderCommandPalette();
+  }
+  if (cmdId?.startsWith("setShotCover:") && clickedBtn) {
+    const shot = getLightboxList()[Number(cmdId.split(":")[1])];
+    if (!shot || !matchesCover(clickedBtn,shot)) {
+      notify("Снимок или сборка изменились. Выберите обложку заново.");
+      renderLightbox();
+      return;
+    }
+    stopPreview();
   }
   if (cmdId==="hotkeys") {
     if (store.cmdOpen) { store.cmdOpen=false; renderCommandPalette(); }
@@ -4627,7 +4975,7 @@ document.addEventListener("click", (e) => {
       .catch(error => notify(error.message, "error"));
     return;
   }
-  if (["nav", "dir", "cat", "type", "prev", "next", "toggleFavFilter", "featPick",
+  if (["nav", "dir", "cat", "type", "prev", "next", "toggleFavFilter", "featPick", "featStep", "featPause", "featHide", "featRestore",
     "accent","setTheme","setScale","setDensity","setFont","setMemoryMode","setCloseAction","setLaunchAction",
     "setRamPreset","reset","account","switchAccount","choose"].includes(cName)) {
     void act(cmdId).catch(error => notify(error.message, "error"));
@@ -4787,8 +5135,8 @@ function showGlobalDropHint(show: boolean) {
           ? "На сборку Vanilla нельзя установить моды — смените загрузчик в настройках"
           : "Отпустите .jar файлы модов — проверим совместимость и установим"
         : onPackDetail && store.packTab !== "worlds"
-          ? "Отпустите .zip файлы или архив сборки (.mrpack / .shdwn)"
-          : "Отпустите архив сборки (.mrpack, .zip, .shdwn) для импорта";
+          ? "Отпустите файлы .zip или архив сборки"
+          : "Отпустите архив сборки для импорта";
   dropOverlay.innerHTML = `<div class="drop-overlay-box">
     ${icon("Download", 28)}
     <strong>Перетащите файл сюда</strong>
@@ -4876,7 +5224,7 @@ window.addEventListener("drop", (e) => {
       handleModInstallResult(res);
     });
   } else {
-    notify("Откройте сборку или перетащите файл .mrpack / .shdwn", "info");
+    notify("Откройте сборку или перетащите архив Modrinth или ShdwnCraft", "info");
   }
 });
 
@@ -5034,9 +5382,10 @@ window.addEventListener("offline", () => {
   void render();
 });
 
-document.addEventListener("visibilitychange", () => {
-  document.body.classList.toggle("hidden-window",document.hidden);
-});
+const visibility = () => { syncVisualBudget(!!store.state?.playing); refreshActions(); };
+document.addEventListener("visibilitychange", visibility);
+window.addEventListener("blur", visibility);
+window.addEventListener("focus", visibility);
 initCursorSpotlight();
 void run(render);
 

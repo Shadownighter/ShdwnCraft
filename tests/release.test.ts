@@ -10,7 +10,7 @@ import {
   normalizeState,
 } from "../src/settings";
 import { scanExternal } from "../src/launchers";
-import { playerFiles, migrate } from "../src/storage";
+import { cacheFiles, playerFiles, migrate, MigrationAccessError, MigrationTargetError } from "../src/storage";
 function fixture(t: { after: (cb: () => void) => void }) {
   const dir = fs.mkdtempSync(join(tmpdir(), "Тест игры "));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -120,4 +120,94 @@ test("Поиск профилей и повреждённые метаданны
   assert.equal(row.modCount, 1);
   fs.writeFileSync(join(dir, "profile.json"), "{");
   assert.equal(scanExternal(dir).length, 1);
+});
+
+test("Перенос показывает все закрытые папки до копирования и допускает повтор", async t => {
+  const root = fixture(t), src = join(root, "source"), dst = join(root, "target");
+  const paths = ["pack", "temp"].map(name => join("instances", name));
+  for (const path of paths) fs.mkdirSync(join(src, path), {recursive:true});
+  fs.writeFileSync(join(src, paths[0], "world"), "data");
+  const read = fs.promises.readdir;
+  const mock = t.mock.method(fs.promises, "readdir", async (dir: string) => {
+    if (paths.some(path => join(src, path) === dir))
+      throw Object.assign(new Error("denied"), {code:"EPERM"});
+    return read(dir);
+  });
+  let committed = false;
+  const move = () => migrate(src, dst, () => { committed = true; }, () => {});
+  await assert.rejects(move(), error => {
+    assert(error instanceof MigrationAccessError);
+    assert.deepEqual(error.paths.sort(), paths);
+    return true;
+  });
+  assert.equal(committed, false);
+  assert.deepEqual(fs.readdirSync(dst), []);
+  assert.equal(fs.readFileSync(join(src, paths[0], "world"), "utf8"), "data");
+  mock.mock.restore();
+  await move();
+  assert.equal(committed, true);
+  assert.equal(fs.readFileSync(join(dst, paths[0], "world"), "utf8"), "data");
+});
+
+test("Очистка кэша не затрагивает каталоги сборок и отката", t => {
+  const root = fixture(t);
+  for (const dir of ["MyPack.tmp", "Pack.partial", ".rollback-123"]) {
+    fs.mkdirSync(join(root,"instances",dir), { recursive:true });
+    fs.writeFileSync(join(root,"instances",dir,"world"),"data");
+  }
+  fs.writeFileSync(join(root,"versions.json"),"[]");
+  fs.writeFileSync(join(root,"instances","data.tmp"),"tmp");
+  assert.deepEqual(cacheFiles(root).map(x => x.size),[2,3]);
+});
+
+test("Изменение проверенного файла при копировании другой папки отменяет перенос", async t => {
+  const dir = fixture(t), src = join(dir,"src"), dst = join(dir,"dst");
+  for (const folder of ["game","instances"]) fs.mkdirSync(join(src,folder),{recursive:true});
+  const file = join(src,"game","file");
+  fs.writeFileSync(file,"before");
+  let committed = false;
+  await assert.rejects(migrate(src,dst,()=>{committed=true;},text=>{
+    if (text.startsWith("Копируем") && text.includes("2 из 2")) fs.writeFileSync(file,"changed");
+  }), /изменились/);
+  assert.equal(committed,false);
+  assert.equal(fs.readFileSync(file,"utf8"),"changed");
+  assert.deepEqual(fs.readdirSync(dst),[]);
+});
+
+test("Новые файлы в старой папке не удаляются после переключения пути", async t => {
+  const dir = fixture(t), src = join(dir,"src"), dst = join(dir,"dst");
+  fs.mkdirSync(join(src,"instances"),{recursive:true});
+  const file = join(src,"instances","world");
+  fs.writeFileSync(file,"before");
+  const left = await migrate(src,dst,()=>{
+    fs.writeFileSync(file,"changed");
+    fs.writeFileSync(file+".new","new");
+  },()=>{});
+  assert.deepEqual(left,["instances"]);
+  assert.equal(fs.readFileSync(file,"utf8"),"changed");
+  assert.equal(fs.readFileSync(file+".new","utf8"),"new");
+  assert.equal(fs.readFileSync(join(dst,"instances","world"),"utf8"),"before");
+});
+
+test("Отказ записи в новой папке не выдаётся за ошибку чтения сборки", async t => {
+  const dir = fixture(t), src = join(dir,"src"), dst = join(dir,"dst");
+  fs.mkdirSync(join(src,"instances"),{recursive:true});
+  t.mock.method(fs.promises,"mkdtemp",async ()=>{
+    throw Object.assign(new Error("denied"),{code:"EPERM",path:dst});
+  });
+  await assert.rejects(migrate(src,dst,()=>{},()=>{}),MigrationTargetError);
+  assert(fs.existsSync(join(src,"instances")));
+});
+
+test("При откате сохраняются сторонние файлы в новой папке", async t => {
+  const dir = fixture(t), src = join(dir,"src"), dst = join(dir,"dst");
+  fs.mkdirSync(join(src,"instances"), {recursive:true});
+  fs.writeFileSync(join(src,"instances","world"),"data");
+  await assert.rejects(migrate(src,dst,()=>{
+    fs.writeFileSync(join(dst,"instances","other"),"new");
+    throw Error("Ошибка сохранения");
+  },()=>{}), /остались копии/);
+  assert.equal(fs.readFileSync(join(dst,"instances","other"),"utf8"),"new");
+  assert.equal(fs.readFileSync(join(src,"instances","world"),"utf8"),"data");
+  assert(!fs.existsSync(join(dst,"instances","world")));
 });

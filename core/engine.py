@@ -10,7 +10,7 @@ from archive_security import archive_target
 from urllib3.util.retry import Retry
 from urllib3.exceptions import ProtocolError
 
-LAUNCHER_VERSION = "1.2.0"
+LAUNCHER_VERSION = "1.3.0"
 
 def ms_client_id() -> str:
     return (
@@ -737,6 +737,25 @@ def mod_java_major(folder, loader, required):
     return required
 
 
+@contextlib.contextmanager
+def game_presence(directory, pack_id, pid, started):
+    # Windows удаляет временный файл при закрытии дескриптора игрового модуля.
+    marker = None
+    try:
+        if directory:
+            try:
+                marker = tempfile.NamedTemporaryFile(dir=directory, prefix="shd-game-", suffix=".tmp")
+                marker.write(json.dumps({"packId": pack_id, "pid": pid, "started": started}).encode())
+                marker.flush()
+            except OSError:
+                pass  # Недоступность статуса Discord не должна мешать запуску.
+        yield
+    finally:
+        if marker:
+            with contextlib.suppress(OSError):
+                marker.close()
+
+
 def game(d):
     p = d["pack"]
     for key in list(os.environ):
@@ -964,17 +983,24 @@ def game(d):
             stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace", bufsize=1,
             creationflags=flags, shell=False,
         ) as proc:
-            event(playing=True)
-            if detach:
-                event(result="Игра запущена")
-            if proc.stdout:
-                for raw_line in proc.stdout:
-                    cleaned = redact_log(raw_line, sensitive)
-                    log_file.write(cleaned)
-                    log_file.flush()
-                    if cleaned.strip() and not detach:
-                        event(console=cleaned.rstrip("\r\n")[:1000])
-            rc = proc.wait()
+            started = int(time.time())
+            with game_presence(d.get("presenceDir"), p["id"], proc.pid, started):
+                event(playing=True, started=started)
+                if detach:
+                    event(result="Игра запущена")
+                forward_logs = not detach
+                if proc.stdout:
+                    for raw_line in proc.stdout:
+                        cleaned = redact_log(raw_line, sensitive)
+                        log_file.write(cleaned)
+                        log_file.flush()
+                        if forward_logs and cleaned.strip():
+                            try:
+                                event(console=cleaned.rstrip("\r\n")[:1000])
+                            except OSError:
+                                # Лаунчер закрыли из трея. Читаем лог до выхода Java.
+                                forward_logs = False
+                rc = proc.wait()
             if d.get("rememberPlayerDefaults") and detach:
                 capture_after_exit(proc, root, folder)
     redact_game_logs(log_dir, sensitive)

@@ -60,6 +60,7 @@ export type Pack = {
   jvmArgs?: string;
   windowWidth?: number;
   windowHeight?: number;
+  catalogProject?: string;
   cover?: string;
   accountId?: string;
 };
@@ -134,7 +135,7 @@ export const defaults: State = {
   users: [],
   current: "",
   active: "",
-  color: "#9d7bff",
+  color: "#00e9df",
   accentMode: "solid",
   accentEnd: "#2dd4bf",
   uiScale: 0,
@@ -309,6 +310,7 @@ export function normalizeState(raw: Record<string, unknown>): State {
             p.playTime >= 0
               ? p.playTime
               : 0,
+          catalogProject: typeof p.catalogProject === "string" && /^(mr|cf):[\w-]+$/.test(p.catalogProject) ? p.catalogProject : undefined,
           cover: typeof p.cover === "string" ? p.cover : "",
           accountId: typeof p.accountId === "string" ? p.accountId : "",
         }))

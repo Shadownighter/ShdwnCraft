@@ -84,6 +84,31 @@ const gridFilters = ["Все", "Избранные", "Forge", "Fabric", "NeoForg
 const orders = ["Мой порядок", "Недавние", "По названию"];
 export const gridOptions = { filter: 0, order: 0 };
 
+function packPlayState(id: string) {
+  const playing = store.state.playing && store.state.playingPackId === id;
+  const launching = store.launchingPackId === id;
+  return {
+    label: playing ? "Игра запущена" : launching ? "Запуск…" : "Играть",
+    disabled: playing || launching,
+  };
+}
+
+function packPlayButton(id: string, cmd: string, primary: boolean) {
+  return Button({ cmd, ico: "Play", ...packPlayState(id),
+    variant: primary ? "primary" : "default", attrs: `data-pack-launch="${esc(id)}"` });
+}
+
+// Обновляем только кнопки, сохраняя прокрутку, выделение и открытое меню.
+export function syncPackPlayButtons(root: HTMLElement) {
+  for (const button of root.querySelectorAll<HTMLButtonElement>("button[data-pack-launch]")) {
+    if (button.classList.contains("is-loading")) continue;
+    const {label, disabled} = packPlayState(button.dataset.packLaunch!);
+    const caption = button.querySelector("span");
+    if (caption && caption.textContent !== label) caption.textContent = label;
+    if (button.disabled !== disabled) button.disabled = disabled;
+  }
+}
+
 function renderPacksGrid(): string {
   const st = store.state;
   const q = store.packSearch.trim().toLowerCase();
@@ -150,7 +175,7 @@ function renderPacksGrid(): string {
                 <small>${x.loader !== "vanilla" ? `Модов: ${x.modCount || 0}` : "Обычная игра"}${x.playTime ? ` · ${fmtDuration(x.playTime)}` : ""}</small>
               </div>
               <div class="split">
-                ${Button({ cmd: `quickPlay:${x.id}`, label: "Играть", ico: "Play", disabled: store.launchingPackId === x.id || (st.playing && st.playingPackId === x.id), variant: isCurrent ? "primary" : "default" })}
+                ${packPlayButton(x.id, `quickPlay:${x.id}`, isCurrent)}
                 ${Button({ cmd: `toggleGridCardMenu:${x.id}`, ico: "MoreHorizontal", variant: "icon", attrs: 'aria-haspopup="true" aria-controls="ctx-menu" aria-expanded="false"', title: "Действия со сборкой" })}
               </div>
             </div>
@@ -214,7 +239,7 @@ export function renderPacks(loadingFiles = false): string {
       </div>
 
       <div class="row" style="gap:8px">
-        ${Button({ cmd: "play", label: "Играть", ico: "Play", variant: "primary", disabled: store.launchingPackId === p.id || (st.playing && st.playingPackId === p.id) })}
+        ${packPlayButton(p.id, "play", true)}
         ${Button({ cmd: "edit", label: "Настроить", ico: "SlidersHorizontal" })}
         ${Button({ cmd: "togglePackMenu", ico: "MoreHorizontal", variant: "icon", attrs: 'aria-haspopup="true" aria-controls="ctx-menu" aria-expanded="false"', title: "Ещё действия" })}
       </div>

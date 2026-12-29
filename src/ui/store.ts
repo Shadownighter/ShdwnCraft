@@ -2,6 +2,7 @@ import { loaders, type Pack, type State } from "../settings";
 import type { RouteId } from "./routes";
 
 export type ProgressPayload = {
+  launchPackId?: string;
   text: string;
   stage?: string;
   current?: number;
@@ -12,6 +13,7 @@ export type ProgressPayload = {
 };
 
 export type QueueItem = {
+  installedFile?: string;
   id: string;
   name: string;
   type: string;
@@ -178,6 +180,7 @@ export const store = {
   heroBgUrl: "./hero.jpg",
   heroPrevBgUrl: "",
   launchingPackId: "",
+  launchProgress: { text: "" } as ProgressPayload,
   lastProgress: { text: "" } as ProgressPayload,
   queue: [] as QueueItem[],
   filter: {

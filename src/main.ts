@@ -57,6 +57,7 @@ import { humanizeError } from "./messages";
 import type { CatalogCheck, CatalogVersionEvidence } from "./catalog-compatibility";
 import { analyzeCrash, sanitizeReport, type CrashReport } from "./diagnostics";
 import { DiscordPresence } from "./discord";
+import { watchRunningGame } from "./game-session";
 import {
   extractSkinHeadPng,
   fetchOfficialStevePng,
@@ -98,7 +99,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 import { slugifyPackDir, reorderPacks } from "./settings";
-import { migrate, playerFiles } from "./storage";
+import { cacheFiles, migrate, MigrationAccessError, MigrationTargetError, playerFiles } from "./storage";
 import { scanExternal } from "./launchers";
 const userData = app.getPath("userData"),
   storage = join(userData, "storage.json");
@@ -146,7 +147,6 @@ let win: BrowserWindow,
   archiveImportInProgress = false,
   playing = false,
   playingPackId = "",
-  playingStartedAt = 0,
   cancelled = false,
   isQuitting = false,
   activeChild: ChildProcess | null = null;
@@ -158,6 +158,7 @@ type DB = State & { vault: Record<string, string> };
 let db: DB;
 
 export type ProgressPayload = {
+  launchPackId?: string;
   text: string;
   stage?: string;
   current?: number;
@@ -170,6 +171,7 @@ export type ProgressPayload = {
 };
 
 export type QueueItem = {
+  installedFile?: string;
   canPause?: boolean;
   isPaused?: boolean;
   pauseCurrent?: number;
@@ -202,6 +204,7 @@ type ConsoleLine = {
 };
 
 const discord = new DiscordPresence();
+let stopRestoredGame: (() => void) | undefined;
 let consoleLines: ConsoleLine[] = [];
 
 export type UpdateState = {
@@ -300,7 +303,7 @@ let updateState: UpdateState = {
   message: "Проверка обновлений ещё не выполнялась.",
 };
 let lastCrash: { pack: Pack; report: CrashReport; time: string } | null = null;
-let featuredCache: { at: number; items: any[] } | null = null;
+const featuredCache = new Map<string, {at:number; items:any[]}>();
 let trayGlowColor = "";
 let trayProgress: ProgressPayload | undefined;
 
@@ -447,6 +450,7 @@ function operationError(error: unknown, command: string) {
 
 const pickedJava = new Set<string>();
 let pickedDataDir: string | undefined;
+let movingData = false;
 
 function allowedJava(file: string, previous?: string) {
   return !file || /^[a-z]:[\\/]/i.test(file) &&
@@ -499,7 +503,7 @@ function pushConsole(rawText: string) {
   }
 }
 
-function syncDiscordPresence(playingPack?: Pack) {
+function configureDiscord() {
   let cid = "";
   try {
     cid = resolveSlot("SHD_DISCORD_ID") || "";
@@ -508,12 +512,6 @@ function syncDiscordPresence(playingPack?: Pack) {
   }
   const enabled = db ? db.discordRpc !== false : false;
   discord.setConfig(enabled, cid);
-  if (playingPack) {
-    discord.setPlaying(playingPack.name, playingPack.mc, playingPack.loader,
-      playingPack.cover, playingStartedAt || undefined);
-  } else {
-    discord.setMenu();
-  }
 }
 
 function safeCoverUrl(raw: unknown): string {
@@ -1111,6 +1109,7 @@ function worker(
         if (!background && r.progress) {
           progress({
             text: String(r.progress),
+            launchPackId: cmd === "play" ? (params.pack as Pack).id : undefined,
             stage: r.stage,
             unit: r.unit === "bytes" || r.unit === "files" ? r.unit : undefined,
             current: typeof r.current === "number" ? r.current : undefined,
@@ -1122,7 +1121,7 @@ function worker(
         }
         if (r.console) pushConsole(String(r.console));
         if (r.rotate && uid) seal(uid, r.rotate);
-        if (r.playing) {
+        if (cmd === "play" && r.playing && !playing) {
           playing = true;
           // Запущенная игра живёт до выхода из Minecraft. Отмена относится только к загрузке.
           if (activeChild === child) activeChild = null;
@@ -1130,13 +1129,13 @@ function worker(
           const packId = packObj?.id;
           playingPackId = packId || "";
           const started = new Date();
-          playingStartedAt = Math.floor(started.getTime() / 1000);
+          const startedAt = Number.isSafeInteger(r.started) ? r.started : Math.floor(started.getTime() / 1000);
           const player = cmd === "play" ? db.users.find(user => user.id === uid) : undefined;
           if (player) {
             player.lastPlayedAt = started.toISOString();
             try { save(); } catch { pushConsole("Не удалось сохранить время последней игры"); }
           }
-          if (cmd === "play" && packObj) syncDiscordPresence(packObj);
+          if (packObj) discord.setPlaying(packObj.name, packObj.mc, packObj.loader, packObj.cover, startedAt);
           if (!win.isDestroyed()) {
             win.webContents.send("playing-state", {
               playing: true, packId, userId: player?.id, lastPlayedAt: player?.lastPlayedAt,
@@ -1165,13 +1164,13 @@ function worker(
     child.on("close", () => {
       const wasPlaying = cmd === "play" && playing;
       if (cmd === "play") {
+        if (!playing) progress({ text: "", launchPackId: (params.pack as Pack).id });
         playing = false;
         playingPackId = "";
-        playingStartedAt = 0;
+        if (wasPlaying && !isQuitting) discord.setMenu();
       }
       if (activeChild === child) activeChild = null;
       if (wasPlaying && !win.isDestroyed()) {
-        syncDiscordPresence(undefined);
         win.webContents.send("playing-state", { playing: false });
         if (
           db.launchAction !== "keep" &&
@@ -1542,6 +1541,7 @@ async function processQueue() {
             ram: 0,
             java: "",
             icon: safePackIcon(next.icon),
+            catalogProject: next.source + ":" + next.key,
             cover: safeCoverUrl(next.cover),
           });
           registerImported(item);
@@ -1550,6 +1550,9 @@ async function processQueue() {
         }
         if (typeof r === "string" && r) next.message = r;
         next.status = "done";
+        if (p && next.type === "mod" && !next.batch && r !== "Уже установлено") {
+          installedCatalogProjects(p, undefined, next);
+        }
       } catch (err) {
         next.status = "error";
         next.error = cancelled
@@ -1618,12 +1621,13 @@ function sendTraySync() {
     updateState.status === "available" || updateState.status === "downloaded"
       ? updateState.version || ""
       : "";
+  const traySkin = activeUser ? userSkinUrls(activeUser) : undefined;
   const userInfo = activeUser
     ? {
         name: activeUser.name,
         kind: activeUser.kind,
         headUrl:
-          userSkinUrls(activeUser).headUrl ||
+          traySkin?.headUrl ||
           defaultSteveUrls().defaultSteveHeadUrl ||
           "",
       }
@@ -1637,6 +1641,9 @@ function sendTraySync() {
     percent, cancellable: cancellable && !updating, playingPackId,
     theme: db.theme || "night",
     color: db.color,
+    accentEnd: db.accentMode === "gradient" ? db.accentEnd : undefined,
+    accentSkin: db.accentMode === "skin" ? traySkin?.skinUrl : undefined,
+    still: !db.motion || db.lowSpec,
     glowColor,
     version: app.getVersion(),
     status,
@@ -1660,9 +1667,9 @@ function sendTraySync() {
   trayWin.webContents.send("tray-sync", payload);
   // Размеры строк с промежутками соответствуют стилям .tray-popup.
   const rows = sortedPacks.length;
-  const frame = 16 + 34 + 37 + 2 * 5; // Отступы, шапка, подвал и интервалы
-  const navigation = 5 * 32 + 9 + 5 * 2; // Кнопки, разделитель и интервалы
-  const quickLaunch = rows ? 24 + rows * 34 : 0;
+  const frame = 16 + 44 + 37 + 2 * 5; // Отступы, шапка, подвал и интервалы
+  const navigation = 36 + 4 * 32 + 9 + 5 * 2; // Открыть, навигация, разделитель и интервалы
+  const quickLaunch = rows ? 24 + rows * 38 : 0;
   fitTray(frame + navigation + quickLaunch + (payload.cancellable ? 34 : 0) + (updateVersion ? 39 : 0));
 }
 
@@ -1693,7 +1700,7 @@ function createTray() {
 
   trayWin = new BrowserWindow({
     width: 336,
-    height: 276,
+    height: 290,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
@@ -1895,7 +1902,7 @@ function catalogKey(item: CatalogRef, target?: Pack) {
   return JSON.stringify([item.source, item.type, item.key, target?.mc, target?.loader]);
 }
 
-function installedCatalogProjects(target: Pack, versions?:Map<string,string>) {
+function installedCatalogProjects(target: Pack, versions?:Map<string,string>, mod?: QueueItem) {
   const installed = new Set<string>();
   const manifest = join(folder(target), ".shdwn.json");
   if (!fs.existsSync(manifest)) return installed;
@@ -1908,9 +1915,16 @@ function installedCatalogProjects(target: Pack, versions?:Map<string,string>) {
   }
   for (const [path, ref] of Object.entries(records)) {
     if (!/^(mods|resourcepacks|shaderpacks)[/\\][^/\\:]+$/i.test(path)) continue;
+    if (!ref || typeof ref !== "object") continue;
+    if (mod) {
+      // Для уведомления достаточно проверить файл именно этого проекта.
+      if (!/^mods[/\\].+\.jar$/i.test(path) || String(ref[mod.source] ?? "") !== mod.key) continue;
+      if (!fs.existsSync(join(folder(target), path))) continue;
+      mod.installedFile = basename(path);
+      break;
+    }
     const file = join(folder(target), path);
     if (!fs.existsSync(file) && !fs.existsSync(file + ".disabled")) continue;
-    if (!ref || typeof ref !== "object") continue;
     if (ref.mr && ref.version) versions?.set("mr:"+ref.mr,ref.version);
     if (ref.cf && ref.file) versions?.set("cf:"+ref.cf,String(ref.file));
     if (ref.mr) installed.add("mr:" + ref.mr);
@@ -2039,36 +2053,78 @@ async function execute(cmd: string, a: any): Promise<any> {
       ))
     )
       return;
+    movingData = true;
+    const original = root;
     try {
-      await migrate(
-        root,
-        dest,
-        () => {
-          atomic(storage, JSON.stringify({ dataDir: dest }));
-          ({
+      while (true) {
+        try {
+          const remaining = await migrate(
             root,
-            instances,
-            backgrounds,
-            covers,
-            iconsDir,
-            skinsDir,
-            wardrobeDir,
-          } = paths(dest));
-        },
-        (text) => progress({ text }),
-      );
+            dest,
+            () => {
+              atomic(storage, JSON.stringify({ dataDir: dest }));
+              ({
+                root,
+                instances,
+                backgrounds,
+                covers,
+                iconsDir,
+                skinsDir,
+                wardrobeDir,
+              } = paths(dest));
+            },
+            (text) => progress({ text }),
+          );
+          if (remaining.length) {
+            await dialog.showMessageBox(win, {
+              type: "warning", title: "Перенос игровых данных",
+              message: "Перенос завершён. Часть файлов осталась в прежней папке.",
+              detail: original + "\n" + remaining.join(", ") +
+                "\n\nПроверьте оставшиеся файлы перед удалением. Они могли измениться во время переноса.",
+            }).catch(() => {});
+          }
+          break;
+        } catch (error) {
+          if (error instanceof MigrationTargetError) {
+            progress({ text: "" });
+            const answer = await dialog.showMessageBox(win, {
+              type: "warning", title: "Перенос игровых данных",
+              message: error.message, detail: "Исходные данные сохранены.",
+              buttons: ["Повторить проверку", "Отмена"], defaultId: 0, cancelId: 1,
+            });
+            if (answer.response !== 0) return;
+            continue;
+          }
+          if (!(error instanceof MigrationAccessError)) throw error;
+          progress({ text: "" });
+          const paths = error.paths.slice(0, 5).map(path => {
+            const dir = path.split(/[\\/]/)[1];
+            const pack = db.packs.find(p => (p.dir || p.id) === dir);
+            return pack ? pack.name + " — " + path : path;
+          });
+          if (error.paths.length > 5) paths.push("И ещё " + (error.paths.length - 5));
+          const answer = await dialog.showMessageBox(win, {
+            type: "warning", title: "Перенос игровых данных",
+            message: "Windows не разрешает прочитать игровые данные",
+            detail: paths.join("\n") + "\n\nЗакройте игру и проверьте права доступа к этим папкам. Исходные данные сохранены.",
+            buttons: ["Повторить проверку", "Отмена"], defaultId: 0, cancelId: 1,
+          });
+          if (answer.response !== 0) return;
+        }
+      }
     } finally {
+      movingData = false;
       progress({ text: "" });
     }
     return "Игровые данные перенесены";
   }
   if (cmd === "state") return snapshot();
   if (cmd === "featuredModpacks") {
-    if (featuredCache && Date.now() - featuredCache.at < 600_000) {
-      return featuredCache.items;
-    }
-    const items = await worker("featuredModpacks", {}, "", launchInProgress || archiveImportInProgress || queueRunning);
-    featuredCache = { at: Date.now(), items };
+    const source = a?.source === "mr" || a?.source === "cf" ? a.source : "all";
+    const cached = featuredCache.get(source);
+    if (cached && Date.now() - cached.at < 600_000) return cached.items;
+    const items = await worker("featuredModpacks", {source}, "", true);
+    if (items?.length) featuredCache.set(source, {at:Date.now(),items});
     return items;
   }
   if (cmd === "updateStatus") return updateState;
@@ -2523,7 +2579,8 @@ async function execute(cmd: string, a: any): Promise<any> {
     });
     emitQueue();
     void processQueue();
-    return "Добавлено в очередь загрузки";
+    const message = "Добавлено в очередь загрузки";
+    return a.withReceipt ? {message, queued:true} : message;
   }
 
   if (cmd === "retryQueue") {
@@ -2957,7 +3014,7 @@ async function execute(cmd: string, a: any): Promise<any> {
     if (a.defaultJava !== undefined) db.defaultJava = a.defaultJava;
     if (a.discordRpc !== undefined) {
       db.discordRpc = !!a.discordRpc;
-      syncDiscordPresence(playing ? db.packs.find(p => p.id === playingPackId) : undefined);
+      configureDiscord();
     }
     if (a.adaptiveGlow !== undefined) db.adaptiveGlow = !!a.adaptiveGlow;
     if (a.density === "default" || a.density === "compact") {
@@ -3113,6 +3170,7 @@ async function execute(cmd: string, a: any): Promise<any> {
       jvmArgs: String(a.jvmArgs || "").trim(),
       windowWidth: Number(a.windowWidth || 0),
       windowHeight: Number(a.windowHeight || 0),
+      catalogProject: old?.catalogProject,
       cover: old?.cover || safeCoverUrl(a.cover),
       accountId:
         typeof a.accountId === "string" &&
@@ -3295,42 +3353,15 @@ async function execute(cmd: string, a: any): Promise<any> {
       name: x.name,
       bytes: dirSize(folder(x)),
     }));
-    let tempBytes = 0;
-    for (const parent of [instances, join(root, "backups")]) {
-      if (!fs.existsSync(parent)) continue;
-      for (const e of fs.readdirSync(parent, { withFileTypes: true })) {
-        if (
-          e.name.startsWith(".rollback-") ||
-          e.name.endsWith(".partial") ||
-          e.name.endsWith(".tmp")
-        ) {
-          tempBytes += e.isDirectory()
-            ? dirSize(join(parent, e.name))
-            : fs.statSync(join(parent, e.name)).size;
-        }
-      }
-    }
+    const tempBytes = cacheFiles(root).reduce((sum, file) => sum + file.size, 0);
     return { gameBytes, backupsBytes, tempBytes, packs };
   }
 
   if (cmd === "cleanCache") {
     let freedBytes = 0;
-    for (const parent of [instances, join(root, "backups"), root]) {
-      if (!fs.existsSync(parent)) continue;
-      for (const e of fs.readdirSync(parent, { withFileTypes: true })) {
-        const full = join(parent, e.name);
-        if (
-          (parent !== root &&
-            (e.name.startsWith(".rollback-") ||
-              e.name.endsWith(".partial") ||
-              e.name.endsWith(".tmp"))) ||
-          (parent === root && e.name === "versions.json")
-        ) {
-          const sz = e.isDirectory() ? dirSize(full) : fs.statSync(full).size;
-          fs.rmSync(full, { recursive: true, force: true });
-          freedBytes += sz;
-        }
-      }
+    for (const file of cacheFiles(root)) {
+      fs.unlinkSync(file.path);
+      freedBytes += file.size;
     }
     return { freedBytes };
   }
@@ -3374,11 +3405,9 @@ async function execute(cmd: string, a: any): Promise<any> {
     registerImported(item);
     db.current = newId;
     save();
-    return (
-      "Добавлено: " +
-      item.name +
-      (r.skipped ? " · Пропущено неподдерживаемых файлов: " + r.skipped : "")
-    );
+    const message = "Добавлено: " + item.name +
+      (r.skipped ? " · Пропущено неподдерживаемых файлов: " + r.skipped : "");
+    return a.withTarget ? {message, packId:newId} : message;
   }
 
   if (
@@ -3958,6 +3987,7 @@ async function execute(cmd: string, a: any): Promise<any> {
             ram: effRam,
             memoryMode: db.memoryMode || "auto",
             quickPlayWorld,
+            presenceDir: userData,
             rememberPlayerDefaults: db.rememberPlayerDefaults !== false,
             detach,
           },
@@ -4033,6 +4063,7 @@ else {
   };
 
   app.on("second-instance", (_e, argv) => {
+    discord.refreshPlaying();
     const launchId = parseLaunchPackArg(argv);
     if (launchId) {
       triggerLaunchPackId(launchId);
@@ -4044,10 +4075,20 @@ else {
       win.focus();
     }
   });
-  app.on("before-quit", () => {
+  app.on("before-quit", (event) => {
+    if (movingData) {
+      event.preventDefault();
+      isQuitting = false;
+      if (win && !win.isDestroyed()) {
+        win.show();
+        win.focus();
+      }
+      return;
+    }
     isQuitting = true;
     cancelled = true;
     killActiveChild();
+    stopRestoredGame?.();
     discord.dispose();
     tray?.destroy();
     tray = null;
@@ -4207,7 +4248,21 @@ else {
       }
       if (db.defaultRam) db.defaultRam = Math.min(db.defaultRam, ramLimit(mb));
       if (firstRun || migrated) save();
-      syncDiscordPresence();
+      stopRestoredGame = watchRunningGame(userData, db.packs, game => {
+        playing = !!game;
+        playingPackId = game?.pack.id ?? "";
+        if (game) {
+          const { pack, started } = game;
+          discord.setPlaying(pack.name, pack.mc, pack.loader, pack.cover, started);
+        } else {
+          discord.setMenu();
+        }
+        if (win && !win.isDestroyed()) {
+          win.webContents.send("playing-state", { playing, packId: playingPackId });
+          refreshVisibleTray();
+        }
+      });
+      configureDiscord();
       if (process.env.SHD_TEST_NO_TRAY !== "1") {
         setTimeout(() => void refreshAllSkins(false), 600);
       }
@@ -4241,6 +4296,8 @@ else {
       win.webContents.on("did-finish-load", applyWindowScale);
       win.once("ready-to-show", () => { if (!win.isDestroyed() && !isQuitting) win.show(); });
       win.setMenu(null);
+      win.on("focus", () => discord.refreshPlaying());
+      win.on("show", () => discord.refreshPlaying());
       protectWindow(win);
       const launcherContentsId = win.webContents.id;
       session.defaultSession.webRequest.onBeforeSendHeaders(
@@ -4322,6 +4379,11 @@ else {
           win.show();
           win.focus();
         } else if (actStr === "quit") {
+          if (movingData) {
+            win.show();
+            win.focus();
+            return;
+          }
           isQuitting = true;
           cancelled = true;
           killActiveChild();

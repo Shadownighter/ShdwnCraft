@@ -1,3 +1,4 @@
+import { studioLight } from "../studio-light";
 import { SkinViewer, WalkingAnimation } from "skinview3d";
 import { MOUSE, Raycaster, Vector2, type Mesh, type Object3D } from "three";
 import { uvToSkinPixel } from "../skin-uv";
@@ -25,6 +26,7 @@ let activeLayer: "base" | "overlay" = "base";
 let mode3d: "rotate" | "paint" = "paint";
 let slimModel = false;
 let viewer: SkinViewer | undefined;
+let studio: ReturnType<typeof studioLight> | undefined;
 let viewerResizeObserver: ResizeObserver | undefined;
 let studioKeyHandler: ((e: KeyboardEvent) => void) | undefined;
 let userEdited = false;
@@ -39,8 +41,15 @@ export function disposeSkinViewer(): void {
     studioKeyHandler = undefined;
   }
   studioLoadExternalUrl = undefined;
-  viewer?.dispose();
-  viewer = undefined;
+  studio?.dispose();
+  studio = undefined;
+  // При уходе со страницы холст заменяется. Освобождаем буферы до сборки мусора.
+  if (viewer) {
+    viewer.composer.dispose();
+    viewer.dispose();
+    viewer.renderer.forceContextLoss();
+    viewer = undefined;
+  }
 }
 
 export function loadSkinUrlInStudio(url: string): void {
@@ -335,16 +344,19 @@ export function mountSkinStudio(
     sk.rightArm.visible = !h.arms;
     sk.leftLeg.visible = !h.legs;
     sk.rightLeg.visible = !h.legs;
+    studio?.update();
   }
 
   try {
     viewer = new SkinViewer({
       canvas: modelCanvas,
+      renderPaused: true,
       width: initialW,
       height: initialH,
       skin: mergeCanvas,
       model: slimModel ? "slim" : "default",
     });
+    studio = studioLight(viewer);
     viewer.background = null;
     viewer.controls.enableZoom = true;
     viewer.playerObject.rotation.y = -0.35;
@@ -357,6 +369,7 @@ export function mountSkinStudio(
         const w = Math.max(260, Math.min(560, Math.round(rect.width - 12)));
         const h = store.skinViewMode === "both" ? 340 : 410;
         viewer.setSize(w, h);
+        studio?.update();
       });
       viewerResizeObserver.observe(modelBox);
     }
@@ -382,6 +395,7 @@ export function mountSkinStudio(
         sctx.clearRect(0, 0, 64, 64);
         sctx.drawImage(mergeCanvas, 0, 0);
         viewer.playerObject.skin.map.needsUpdate = true;
+        studio?.update();
         return;
       }
     }
@@ -592,6 +606,7 @@ export function mountSkinStudio(
 
   function set3dMode(next: "rotate" | "paint") {
     mode3d = next;
+    studio?.mode(next === "rotate");
     document
       .querySelectorAll<HTMLElement>("[data-3d-mode]")
       .forEach((b) => b.classList.toggle("is-active", b.dataset["3dMode"] === next));
@@ -637,6 +652,7 @@ export function mountSkinStudio(
       if (viewer && modelBox && next !== "2d") {
         const w = Math.max(260, Math.min(560, Math.round((modelBox.clientWidth || 380) - 12)));
         viewer.setSize(w, next === "both" ? 340 : 410);
+        studio?.update();
       }
     };
   });
@@ -662,6 +678,7 @@ export function mountSkinStudio(
 
   modelCanvas.oncontextmenu = (e) => e.preventDefault();
   modelCanvas.onpointerdown = (e) => {
+    studio?.paint();
     if (mode3d !== "paint" || e.button !== 0) return;
     painting3d = true;
     pushed3d = false;
@@ -861,6 +878,7 @@ export function mountSkinStudio(
     viewer.animation = (e.target as HTMLInputElement).checked
       ? new WalkingAnimation()
       : null;
+    studio?.refresh();
   };
 
   for (const cam of ["front", "side", "back", "reset"]) {
@@ -873,6 +891,7 @@ export function mountSkinStudio(
       if (cam === "side") viewer.playerObject.rotation.y = Math.PI / 2;
       if (cam === "back") viewer.playerObject.rotation.y = Math.PI;
       if (cam === "reset") viewer.playerObject.rotation.y = -0.35;
+      studio?.update();
     };
   }
 
